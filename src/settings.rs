@@ -55,6 +55,26 @@ pub fn set_pinyin_mix(enabled: bool) -> bool {
     set_dword(CHS_SETTINGS, "PinyinMixEnable", if enabled { 1 } else { 0 })
 }
 
+/// 「四码唯一时自动上屏」：关闭后 4 个字母打完不会立刻上屏，可继续操作。
+/// 纯五笔模式读 `Wubi Auto-finalize Enable`；拼音混输模式读 `WubiAutoFinalizeForMixEnable`
+/// （与 aardio 原版 WubiLex 的设置页一致）。
+pub fn auto_finalize() -> bool {
+    if pinyin_mix() {
+        get_dword(CHS_SETTINGS, "WubiAutoFinalizeForMixEnable", 0) == 1
+    } else {
+        get_dword(CHS_SETTINGS, "Wubi Auto-finalize Enable", 1) == 1
+    }
+}
+
+pub fn set_auto_finalize(enabled: bool) -> bool {
+    let v = if enabled { 1 } else { 0 };
+    if pinyin_mix() {
+        set_dword(CHS_SETTINGS, "WubiAutoFinalizeForMixEnable", v)
+    } else {
+        set_dword(CHS_SETTINGS, "Wubi Auto-finalize Enable", v)
+    }
+}
+
 /// 候选数：3~9，0 表示固定宽度
 pub fn max_candidates() -> u32 {
     get_dword(CANDIDATE_KEY, "MaxCandidates", 0)

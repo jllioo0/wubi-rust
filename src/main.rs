@@ -8,6 +8,8 @@
 //!   WubiLexRS.exe --convert <输入> <输出>  文本码表转 imscwubi 二进制
 //!   WubiLexRS.exe --extract <码表> <输出>  二进制码表导出为文本
 //!   WubiLexRS.exe --phrase-info <短语库>   输出短语库统计
+//!   WubiLexRS.exe --refresh-ime            向所有窗口重新下发中文输入法
+//!   WubiLexRS.exe --toggle-ime             切换中/英文键盘（英文可连续输入英文）
 
 mod lex;
 mod phrase;
@@ -80,6 +82,9 @@ const ID_OPEN_IME_SETTINGS: i32 = 412;
 const ID_ABOUT: i32 = 413;
 const ID_PUNCT_TOGGLE: i32 = 414;
 const ID_REPAIR_IME: i32 = 415;
+const ID_TOGGLE_IME: i32 = 416;
+const ID_AUTOFINAL_CHECK: i32 = 417;
+const HOTKEY_IME: i32 = 0x5111;
 
 struct App {
     hwnd: HWND,
@@ -502,13 +507,28 @@ unsafe fn init_ui(hwnd: HWND) {
     add_page(os, 3);
     let rh = button(hwnd, "修复输入法", 126, 296, 150, 30, ID_REPAIR_IME);
     add_page(rh, 3);
+    let tg2 = button(hwnd, "切换中/英文输入模式（Shift，英文可连续输入）", 306, 296, 300, 30, ID_TOGGLE_IME);
+    add_page(tg2, 3);
     let ab = button(hwnd, "关于", 16, 296, 100, 30, ID_ABOUT);
     add_page(ab, 3);
-    let hint = label(
+    let c6 = checkbox(
         hwnd,
-        "提示：Windows 自带 Ctrl + . 切换中英文标点；这里的设置与系统设置是同一个开关。修改后点「保存并重启输入法」立即生效。",
+        "四码唯一时自动上屏（关闭后 4 个字母打完不会立即上屏，更适合中英混打；拼音混输时单独生效）",
         16,
         340,
+        900,
+        ID_AUTOFINAL_CHECK,
+    );
+    add_page(c6, 3);
+    let hint = label(
+        hwnd,
+        "连续输入英文：按 Ctrl + Alt + E（全局热键）或点上方按钮，程序会给当前窗口发送一次 Shift，\
+         输入法切到英文模式后字母直接上屏，可以连续输入英文；再按一次切回中文。\n\
+         说明：五笔中文模式下最多取 4 个码，第 4 码命中就会上屏，这是输入法自身的行为，\
+         所以连续英文请用英文模式（Shift）。\n\
+         提示：Windows 自带 Ctrl + . 切换中英文标点；标点设置与系统设置是同一个开关，修改后点「保存并重启输入法」立即生效。",
+        16,
+        376,
         1000,
     );
     add_page(hint, 3);
@@ -882,6 +902,7 @@ fn sync_settings() {
                 ID_EUDP_CHECK,
                 settings::get_dword(settings::CHS_SETTINGS, "Enable Wubi EUDP", 0) == 1,
             ),
+            (ID_AUTOFINAL_CHECK, settings::auto_finalize()),
         ];
         for (id, on) in values {
             SendMessageW(
@@ -904,6 +925,7 @@ fn apply_settings(restart: bool) {
     settings::set_use_english_punctuation(punct);
     settings::set_half_width_input(half);
     settings::set_pinyin_mix(mix);
+    settings::set_auto_finalize(checked(ID_AUTOFINAL_CHECK));
     settings::enable_wubi_eudp(eudp);
     let cand_text = unsafe { get_text(GetDlgItem(app().hwnd, ID_CAND_EDIT)) };
     if let Ok(n) = cand_text.trim().parse::<u32>() {
@@ -1252,6 +1274,7 @@ fn do_command(id: i32) {
             Ok(lines) => message(&format!("修复输入法：\n\n{}", lines.join("\n"))),
             Err(e) => message_err(&e),
         },
+        ID_TOGGLE_IME => toggle_ime(),
         ID_ABOUT => message(
             "WubiLexRS —— 微软五笔码表/短语辅助工具（Rust 重写版）\n\n\
              · 完全离线，不包含任何联网功能\n\
@@ -1264,12 +1287,33 @@ fn do_command(id: i32) {
     }
 }
 
+// ------------------------------------------------------------ 中英文切换
+
+/// 一键切换输入法的中文 / 英文模式：给前台窗口发一次 Shift。
+/// 英文模式下字母直接上屏，可以连续输入英文；不新增/删除任何键盘布局。
+fn toggle_ime() {
+    send_shift_toggle();
+    set_status(
+        "已发送 Shift：输入法在中文/英文模式之间切换；英文模式下可以连续输入英文，\
+         再按一次 Ctrl+Alt+E 切回中文",
+    );
+}
+
 // ------------------------------------------------------------ 窗口过程
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
             init_ui(hwnd);
+            unsafe {
+                RegisterHotKey(hwnd, HOTKEY_IME, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x45);
+            }
+            0
+        }
+        WM_HOTKEY => {
+            if wparam as i32 == HOTKEY_IME {
+                toggle_ime();
+            }
             0
         }
         WM_SIZE => {
@@ -1336,6 +1380,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            unsafe {
+                UnregisterHotKey(hwnd, HOTKEY_IME);
+            }
             PostQuitMessage(0);
             0
         }
@@ -1568,6 +1615,11 @@ fn cli(args: &[String]) -> Option<i32> {
         "--refresh-ime" => {
             win32::refresh_input_method(win32::preferred_chinese_layout());
             println!("已向所有窗口重新下发中文输入法");
+            Some(0)
+        }
+        "--toggle-ime" => {
+            win32::send_shift_toggle();
+            println!("已发送 Shift：切换输入法中文/英文模式（英文模式可连续输入英文）");
             Some(0)
         }
         "--repair" => match settings::repair_system_lex() {

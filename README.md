@@ -30,6 +30,7 @@ cargo build --release
 | 修复输入法 | 校验系统码表结构：索引写错则重建索引（保留全部词条），文件损坏则从 `.bak` 恢复；兼容旧版本写坏的码表 |
 | 反查 | 输入汉字 → 显示编码（支持 86/98 等系统码表） |
 | 设置 | 中英文标点、半角、拼音混输、微软五笔 EUDP、开机启动、候选词数量（写注册表） |
+| 中英文切换 | 快捷键 `Ctrl+Alt+E`（或设置页按钮）给当前窗口发一次 `Shift`，切换输入法的中文/英文模式；英文模式下可连续输入英文。不会新增/删除系统键盘布局 |
 
 权重语义与原版一致：文本里的数字即界面权重，数值越大越靠前；底层写入文件时自动换算成 `imscwubi` 的原始 WORD（`0xFFFF - 权重`）。
 
@@ -43,6 +44,7 @@ WubiLexRS.exe --extract <码表> <txt>    二进制码表导出为文本
 WubiLexRS.exe --convert <txt> <码表>    文本码表转换为二进制
 WubiLexRS.exe --install <码表>          安装到系统（需管理员权限，自动备份 .bak）
 WubiLexRS.exe --refresh-ime             向所有已打开的窗口重新下发中文输入法（旧窗口切不到五笔时用）
+WubiLexRS.exe --toggle-ime              给当前前台窗口发一次 Shift（切换输入法中文/英文模式）
 WubiLexRS.exe --phrase-info <短语库>    输出短语库统计
 ```
 

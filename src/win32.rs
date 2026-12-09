@@ -896,6 +896,40 @@ pub fn refresh_input_method(prefer: isize) {
     broadcast_input_layout(hkl);
 }
 
+pub const WM_HOTKEY: UINT = 0x0312;
+pub const MOD_ALT: UINT = 0x0001;
+pub const MOD_CONTROL: UINT = 0x0002;
+pub const MOD_NOREPEAT: UINT = 0x4000;
+
+/// 该 HKL 是否是中文（简体）布局（语言 0x0804）。
+pub fn is_chinese_layout(hkl: isize) -> bool {
+    ((hkl as usize) & 0xFFFF) == 0x0804
+}
+
+const VK_SHIFT: u8 = 0x10;
+const KEYEVENTF_KEYUP: DWORD = 0x0002;
+
+/// 给当前前台窗口发送一次 Shift：切换微软输入法的「中文 / 英文模式」。
+/// 英文模式下字母直接上屏，可以连续输入英文，不会触发五笔取码；再按一次切回中文。
+/// 只切换输入法自身的中英文状态，不新增/删除任何键盘布局。
+pub fn send_shift_toggle() {
+    unsafe {
+        keybd_event(VK_SHIFT, 0, 0, 0);
+        keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn keybd_event(vk: u8, scan: u8, flags: DWORD, extra: usize);
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn RegisterHotKey(hwnd: HWND, id: i32, fs_mod: UINT, vk: UINT) -> BOOL;
+    pub fn UnregisterHotKey(hwnd: HWND, id: i32) -> BOOL;
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn GetKeyboardLayout(id_thread: u32) -> isize;
