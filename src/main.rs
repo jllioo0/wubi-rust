@@ -1063,7 +1063,7 @@ fn do_command(id: i32) {
                     match settings::install_lex_bytes(&bytes) {
                         Ok((paths, skipped)) => {
                             let mut text = format!(
-                                "已写入系统码表：\n{}\n\n输入法已自动重载，新打开的窗口立即生效。\n注意：安装前就已打开的窗口（浏览器/记事本/IDE 等）会保留旧的输入法状态，\n在这些窗口里按一次 Win+空格 切到别的输入法再切回「微软五笔」即可，\n或者直接关掉重开该程序。\n原文件已备份为 *.bak。",
+                                "已写入系统码表：\n{}\n\n输入法已自动重载：新窗口和安装前就已打开的窗口都会立即使用新码表。\n如果个别旧窗口仍然切不到五笔，点「设置 → 修复输入法」即可一键恢复，\n或者在该窗口按一次 Win+空格 切走再切回「微软五笔」。\n原文件已备份为 *.bak。",
                                 paths.join("\n")
                             );
                             if !skipped.is_empty() {
@@ -1491,6 +1491,7 @@ fn cli(args: &[String]) -> Option<i32> {
             match settings::install_lex_bytes(&data) {
                 Ok((paths, skipped)) => {
                     let mut msg = format!("已写入系统码表：\n{}", paths.join("\n"));
+                    msg.push_str("\n\n输入法已自动重载（旧窗口也包含在内）。如仍有个别窗口切不到五笔，运行 WubiLexRS.exe --refresh-ime 即可。");
                     if !skipped.is_empty() {
                         msg.push_str(&format!(
                             "\n\n以下文件正被输入法占用，已跳过：\n{}",
@@ -1564,26 +1565,11 @@ fn cli(args: &[String]) -> Option<i32> {
             }
             Some(0)
         }
-        "--tip-off" => match win32::set_wubi_tip(false) {
-            Ok(()) => {
-                println!("已停用微软五笔 profile");
-                Some(0)
-            }
-            Err(e) => {
-                eprintln!("错误：{}", e);
-                Some(2)
-            }
-        },
-        "--tip-on" => match win32::set_wubi_tip(true) {
-            Ok(()) => {
-                println!("已启用微软五笔 profile");
-                Some(0)
-            }
-            Err(e) => {
-                eprintln!("错误：{}", e);
-                Some(2)
-            }
-        },
+        "--refresh-ime" => {
+            win32::refresh_input_method(win32::preferred_chinese_layout());
+            println!("已向所有窗口重新下发中文输入法");
+            Some(0)
+        }
         "--repair" => match settings::repair_system_lex() {
             Ok(lines) => {
                 for l in lines {

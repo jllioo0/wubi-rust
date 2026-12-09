@@ -806,115 +806,71 @@ pub fn map_chinese(text: &str, to_traditional: bool) -> Option<String> {
     }
 }
 
-// ===== TSF 输入法 profile 的启用/停用 =====
+// ===== 输入法布局（HKL）的读取与刷新 =====
 //
-// 输入法进程（ChsIME.exe，受保护进程，无法用 taskkill 结束）会一直打开
-// `ChsWubiNew.lex`，只有把「微软五笔」这个输入法 profile 停用后它才会释放句柄；
-// 同时停用/启用也能让输入法重新加载码表，使安装立即生效。
-// 这里直接调 COM：CLSID_TF_InputProcessorProfiles + ITfInputProcessorProfileMgr。
+// 安装码表时如果不得不结束 ctfmon/ChsIME 来抢 `.lex` 句柄，已经打开的窗口会
+// 丢掉输入法关联（表现：切不到五笔、只能打英文）。这里用 WM_INPUTLANGCHANGEREQUEST
+// 向所有可见顶层窗口重新下发用户原来的输入法，让它们重新挂载 TSF 并重载新码表。
+// 注意：不要再通过 TSF 的 ActivateProfile/DeactivateProfile 来「停用五笔」，
+// 那两个接口只作用于调用线程，对本进程以外的输入法毫无作用，纯属空操作。
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GUID {
-    pub data1: u32,
-    pub data2: u16,
-    pub data3: u16,
-    pub data4: [u8; 8],
-}
-
-const CLSID_TF_INPUTPROCESSORPROFILES: GUID = GUID {
-    data1: 0x33c5_3a50,
-    data2: 0xf456,
-    data3: 0x4884,
-    data4: [0xb0, 0x49, 0x85, 0xfd, 0x64, 0x3e, 0xcf, 0xed],
-};
-const IID_ITF_INPUTPROCESSORPROFILEMGR: GUID = GUID {
-    data1: 0x71c6_e74c,
-    data2: 0x0f28,
-    data3: 0x11d8,
-    data4: [0xa8, 0x2a, 0x00, 0x06, 0x5b, 0x84, 0x43, 0x5c],
-};
-const CLSID_WUBI_PROFILE: GUID = GUID {
-    data1: 0x6a49_8709,
-    data2: 0xe00b,
-    data3: 0x4c45,
-    data4: [0xa0, 0x18, 0x8f, 0x9e, 0x40, 0x81, 0xae, 0x40],
-};
-const GUID_WUBI_PROFILE: GUID = GUID {
-    data1: 0x82590c13,
-    data2: 0xf4dd,
-    data3: 0x44f4,
-    data4: [0xba, 0x1d, 0x86, 0x67, 0x24, 0x6f, 0xdf, 0x8e],
-};
-
-#[link(name = "ole32")]
-extern "system" {
-    fn CoInitializeEx(pv_reserved: *mut std::ffi::c_void, co_init: u32) -> i32;
-    fn CoCreateInstance(
-        rclsid: *const GUID,
-        p_unk_outer: *mut std::ffi::c_void,
-        dw_cls_context: u32,
-        riid: *const GUID,
-        ppv: *mut *mut std::ffi::c_void,
-    ) -> i32;
-}
-
-/// 启用或停用「微软五笔」输入法 profile（Windows 中文 0804）。
-pub fn set_wubi_tip(enable: bool) -> Result<(), String> {
+/// 读取当前前台窗口所在线程的输入法布局（HKL）。
+/// 直接用 GetKeyboardLayout(0) 拿到的是本进程线程的布局，安装时往往是英文，不能用。
+pub fn current_input_layout() -> isize {
     unsafe {
-        let _ = CoInitializeEx(ptr::null_mut(), 0x2 /* COINIT_APARTMENTTHREADED */);
-        let mut obj: *mut std::ffi::c_void = ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_TF_INPUTPROCESSORPROFILES,
-            ptr::null_mut(),
-            1, // CLSCTX_INPROC_SERVER
-            &IID_ITF_INPUTPROCESSORPROFILEMGR,
-            &mut obj,
-        );
-        if hr < 0 || obj.is_null() {
-            return Err(format!("创建 TSF 词库对象失败（hr=0x{:08X}）", hr));
+        let fg = GetForegroundWindow();
+        if fg != 0 {
+            let mut pid: u32 = 0;
+            let tid = GetWindowThreadProcessId(fg, &mut pid);
+            let hkl = GetKeyboardLayout(tid);
+            if hkl != 0 {
+                return hkl;
+            }
         }
-        // ITfInputProcessorProfileMgr 的 vtable：
-        // 0 QueryInterface / 1 AddRef / 2 Release / 3 ActivateProfile / 4 DeactivateProfile
-        let vtbl = *(obj as *const *const usize);
-        type ProfileFn = unsafe extern "system" fn(
-            *mut std::ffi::c_void,
-            u32,
-            u16,
-            *const GUID,
-            *const GUID,
-            isize,
-            u32,
-        ) -> i32;
-        let idx = if enable { 3usize } else { 4usize };
-        let call: ProfileFn = std::mem::transmute(*vtbl.add(idx));
-        let hr = call(
-            obj,
-            1, // TF_PROFILETYPE_INPUTPROCESSOR
-            0x0804,
-            &CLSID_WUBI_PROFILE,
-            &GUID_WUBI_PROFILE,
-            0,
-            0,
-        );
-        type ReleaseFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
-        let release: ReleaseFn = std::mem::transmute(*vtbl.add(2));
-        release(obj);
-        if hr < 0 {
-            return Err(format!("切换微软五笔状态失败（hr=0x{:08X}）", hr));
-        }
-        Ok(())
+        GetKeyboardLayout(0)
     }
 }
 
-/// 读取当前线程（= 用户当前）的键盘布局 / 输入法 HKL。
-pub fn current_input_layout() -> isize {
-    unsafe { GetKeyboardLayout(0) }
+/// 优先取中文输入法（语言 0x0804，即微软五笔/拼音）的 HKL：
+/// 先看前台线程，再在系统已加载的布局列表里找第一个中文布局。
+pub fn preferred_chinese_layout() -> isize {
+    let hkl = current_input_layout();
+    if (hkl & 0xFFFF) == 0x0804 {
+        return hkl;
+    }
+    unsafe {
+        let n = GetKeyboardLayoutList(0, ptr::null_mut());
+        if n > 0 {
+            let mut list = vec![0isize; n as usize];
+            let got = GetKeyboardLayoutList(n, list.as_mut_ptr());
+            for h in list.iter().take(got.max(0) as usize) {
+                if (*h & 0xFFFF) == 0x0804 {
+                    return *h;
+                }
+            }
+        }
+    }
+    hkl
+}
+
+/// 向所有可见的顶层窗口下发指定输入法，让已经打开的窗口重新挂载输入法并重载码表。
+pub fn broadcast_input_layout(hkl: isize) {
+    if hkl == 0 {
+        return;
+    }
+    unsafe {
+        EnumWindows(Some(broadcast_layout_proc), hkl as LPARAM);
+    }
+}
+
+unsafe extern "system" fn broadcast_layout_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+    if IsWindowVisible(hwnd) != 0 {
+        PostMessageW(hwnd, 0x0050 /* WM_INPUTLANGCHANGEREQUEST */, 0, lparam);
+    }
+    1
 }
 
 /// 让前台窗口切回指定输入法（HKL）。
-/// 安装码表时会临时停用「微软五笔」profile，Windows 会自动切到别的输入法（多为微软拼音），
-/// 安装完成后用这个把用户原来的输入法恢复回来，避免「怎么打字都像拼音」。
 pub fn restore_input_layout(hkl: isize) {
     if hkl == 0 {
         return;
@@ -927,13 +883,31 @@ pub fn restore_input_layout(hkl: isize) {
     }
 }
 
+/// 刷新整个系统的输入法状态：先恢复前台窗口，再广播给所有可见顶层窗口。
+/// `prefer` 传用户安装前正在用的 HKL；它是中文布局就直接用，否则退回到系统里的中文布局。
+/// 安装码表后调用，可让安装前就已打开的窗口重新用上新码表。
+pub fn refresh_input_method(prefer: isize) {
+    let hkl = if (prefer & 0xFFFF) == 0x0804 {
+        prefer
+    } else {
+        preferred_chinese_layout()
+    };
+    restore_input_layout(hkl);
+    broadcast_input_layout(hkl);
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn GetKeyboardLayout(id_thread: u32) -> isize;
+    fn GetKeyboardLayoutList(n_buff: i32, lp_list: *mut isize) -> i32;
     fn GetForegroundWindow() -> HWND;
+    fn GetWindowThreadProcessId(hwnd: HWND, lpdw_process_id: *mut u32) -> u32;
+    fn EnumWindows(
+        lp_enum_func: Option<unsafe extern "system" fn(HWND, LPARAM) -> i32>,
+        l_param: LPARAM,
+    ) -> i32;
 }
-
-/// 本进程是否已提权（管理员）
+    /// 本进程是否已提权（管理员）
 pub fn run_as_admin_if_needed() -> bool {
     is_elevated()
 }

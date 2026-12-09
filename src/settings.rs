@@ -5,6 +5,10 @@ use crate::win32::{self, HKEY_CURRENT_USER};
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 安装码表过程中是否真的结束过输入法进程（只有结束过才需要重新挂载输入法）。
+static LEX_LOCKS_RELEASED: AtomicBool = AtomicBool::new(false);
 
 pub const CHS_SETTINGS: &str = "Software\\Microsoft\\InputMethod\\Settings\\CHS";
 pub const CANDIDATE_KEY: &str = "Software\\Microsoft\\InputMethod\\CandidateWindow\\CHS\\2";
@@ -153,32 +157,48 @@ pub fn kill_ime_debug() -> Vec<String> {
     out
 }
 
-/// 结束占用码表文件的输入法进程，让系统立即释放 `.lex` 句柄。
-/// 注意：`TabletInputService` 不接受 STOP 控制（会报 1052），所以这里的做法
-/// 与原版 WubiLex 一样是「杀 ctfmon/ChsIME 后立刻写」——IME 会自动重新拉起，
-/// 时间窗口只有一两百毫秒，因此必须紧接着写、并在失败时反复重试。
+/// 结束占用码表文件的输入法服务进程（`ChsIME.exe` 持有 `.lex` 句柄）。
+/// 注意：
+///  * `TabletInputService` 不接受 STOP 控制（会报 1052）；
+///  * **只结束 ChsIME**：ctfmon / TextInputHost 是语言栏和输入法 UI 宿主，
+///    把它们一起杀掉反而会让已打开的窗口出现「语言栏空白、切不到输入法」；
+///  * ChsIME 由 TSF 按需自动拉起，杀完后再输入时会重新加载刚写入的新码表。
+/// 调用后必须用 `refresh_input_method` 重新给各窗口下发输入法。
 fn release_lex_locks() {
-    for name in ["ChsIME.exe", "ctfmon.exe", "TextInputHost.exe"] {
-        run_quiet("taskkill", &["/f", "/im", name]);
-    }
+    LEX_LOCKS_RELEASED.store(true, Ordering::SeqCst);
+    run_quiet("taskkill", &["/f", "/im", "ChsIME.exe"]);
     // 不 sleep：IME 被结束到重新拉起只有几十毫秒，必须紧接着抢写
+}
+
+/// 取走「本次安装是否结束过输入法进程」的标记。
+fn take_lex_locks_released() -> bool {
+    LEX_LOCKS_RELEASED.swap(false, Ordering::SeqCst)
 }
 
 /// 写入单个系统码表文件：遇到「文件被占用」(os error 32/33) 时
 /// 反复「结束输入法进程 → 立刻重写」，直到抢到句柄窗口。
-fn write_lex_file_with_retry(target: &str, data: &[u8]) -> std::io::Result<()> {
+/// `allow_kill = false` 时只做几次快速尝试、绝不结束输入法（用于可跳过的旧版文件）。
+fn write_lex_file_with_retry(
+    target: &str,
+    data: &[u8],
+    allow_kill: bool,
+) -> std::io::Result<()> {
+    let attempts = if allow_kill { 20u32 } else { 3u32 };
     let mut last: Option<std::io::Error> = None;
-    for _ in 0..20u32 {
+    for _ in 0..attempts {
         match crate::win32::write_file_privileged(target, data) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 let code = e.raw_os_error().unwrap_or(0);
                 crate::win32::install_log(&format!(
-                    "write_lex_file_with_retry: path={} code={:?} msg={}",
-                    target, code, e
+                    "write_lex_file_with_retry: path={} allow_kill={} code={:?} msg={}",
+                    target, allow_kill, code, e
                 ));
                 // 32 = 共享冲突；33 = 文件被锁定
                 if code != 32 && code != 33 {
+                    return Err(e);
+                }
+                if !allow_kill {
                     return Err(e);
                 }
                 last = Some(e);
@@ -223,36 +243,33 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
     crate::lex::Lex::validate_bytes(data)
         .map_err(|e| format!("码表索引校验失败，已取消安装：{}", e))?;
     let targets = target_lex_paths(); // [ChsWubiNew.lex, ChsWubi.lex]
-    // 记住用户当前使用的输入法：停用五笔 profile 后 Windows 会切到别的输入法（通常是微软拼音），
-    // 安装结束后要恢复，否则用户会以为「怎么打字出来是拼音」。
-    let prev_layout = crate::win32::current_input_layout();
-    // 1) 先停用「微软五笔」输入法 profile：IME 会释放 .lex 句柄，且随后重新启用时
-    //    会重新加载码表，让安装立即生效（这一步和原版 WubiLex 的 reset() 等价）。
-    let tip_off = match crate::win32::set_wubi_tip(false) {
-        Ok(()) => true,
-        Err(e) => {
-            crate::win32::install_log(&format!("停用五笔 profile 失败：{}", e));
-            false
-        }
-    };
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    // 2) 再结束 ctfmon/ChsIME（受保护进程结束不掉时无副作用），抢句柄窗口
-    release_lex_locks();
+    // 记住用户当前使用的输入法，安装结束后要恢复，否则会停在英文/拼音上。
+    let prev_layout = crate::win32::preferred_chinese_layout();
+    // 清掉上一次安装可能遗留的「杀进程」标记
+    let _ = take_lex_locks_released();
     let mut written = Vec::new();
     let mut skipped = Vec::new();
     let mut fatal: Option<String> = None;
-    for (idx, target) in targets.iter().enumerate() {
+    // 先结束 ChsIME：Windows 10/11 的微软五笔实际加载的是 ChsWubiNew.lex，
+    // 只有把持有句柄的 ChsIME 结束掉，两个 .lex 才能写得进去、重启后才会加载新码表。
+    // 注意只杀 ChsIME，不碰 ctfmon / TextInputHost（语言栏和输入法 UI 宿主）。
+    release_lex_locks();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    // 先写真正生效的 ChsWubi.lex，再写旧版兼容文件 ChsWubiNew.lex。
+    for idx in (0..targets.len()).rev() {
+        let target = &targets[idx];
+        let is_main = idx == targets.len() - 1; // ChsWubi.lex
         if Path::new(target).exists() {
             let bak = format!("{}.bak", target);
             if let Ok(old) = fs::read(target) {
                 let _ = crate::win32::write_file_privileged(&bak, &old);
             }
         }
-        match write_lex_file_with_retry(target, data) {
+        match write_lex_file_with_retry(target, data, true) {
             Ok(()) => written.push(target.clone()),
             Err(e) => {
                 // Win10/11 实际使用的是 ChsWubi.lex；ChsWubiNew.lex 仅供旧版本，失败可跳过
-                if idx == targets.len() - 1 {
+                if is_main {
                     fatal = Some(format!("写入 {} 失败：{}", target, e));
                     break;
                 }
@@ -260,14 +277,12 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
             }
         }
     }
-    // 3) 恢复五笔 profile 与输入法进程
-    if tip_off {
-        if let Err(e) = crate::win32::set_wubi_tip(true) {
-            crate::win32::install_log(&format!("恢复五笔 profile 失败：{}", e));
-        }
-    }
+    // 码表文件写完后重新拉起输入法，并把输入法重新挂到所有已打开的窗口上：
+    // 不重启的话输入法进程里还是旧码表，旧窗口也会一直处于「切不到五笔」的状态。
     restart_ime_processes();
-    // 4) 把用户原来的输入法切回来（Win+空格 的效果），否则会一直停留在微软拼音上
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    crate::win32::refresh_input_method(prev_layout);
+    // 把用户原来的输入法切回来（Win+空格 的效果），避免停留在英文/拼音上
     std::thread::sleep(std::time::Duration::from_millis(150));
     crate::win32::restore_input_layout(prev_layout);
     if let Some(e) = fatal {
@@ -359,7 +374,7 @@ pub fn repair_system_lex() -> Result<Vec<String>, String> {
                         match lex.to_bytes() {
                             Ok(fixed) => {
                                 let _ = crate::win32::write_file_privileged(&format!("{}.bak", target), &data);
-                                match write_lex_file_with_retry(&target, &fixed) {
+                                match write_lex_file_with_retry(&target, &fixed, true) {
                                     Ok(()) => log.push(format!(
                                         "{}：索引错误（{}），已重建索引修复，保留 {} 条词条",
                                         name, problem, n
@@ -422,7 +437,7 @@ fn restore_from_backup(target: &str, log: &mut Vec<String>) -> bool {
         if crate::lex::Lex::validate_bytes(&data).is_ok()
             && crate::lex::Lex::from_bytes(&data).map(|l| !l.entries.is_empty()).unwrap_or(false)
         {
-            if write_lex_file_with_retry(target, &data).is_ok() {
+            if write_lex_file_with_retry(target, &data, true).is_ok() {
                 log.push(format!(
                     "{}：已用备份 {} 恢复（{} 字节）",
                     path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),

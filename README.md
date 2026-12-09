@@ -25,7 +25,7 @@ cargo build --release
 | 词条编辑 | 右侧列表支持搜索、新增（编码/词条/权重）、修改选中、删除选中、批量改权重、去重 |
 | 导入 / 导出 | 支持 WubiLex 文本码表、CSV、JSON，以及二进制 `.lex` 导出（可用于备份） |
 | 保存为码表 | 当前码表 → imscwubi 二进制（写入前校验记录长度/编码长度，避免生成损坏文件） |
-| 安装到系统 | 写入 `ChsWubi.lex`、`ChsWubiNew.lex`；写入前自动 `.bak` 备份，写入前先完整解析校验，拒绝损坏码表 |
+| 安装到系统 | 写入 `ChsWubi.lex`、`ChsWubiNew.lex`；写入前自动 `.bak` 备份、先完整解析校验；安装后重启 `ChsIME.exe` 让输入法重新加载新码表，并向所有已打开的窗口重新下发输入法，旧窗口无需重开即可使用 |
 | 短语库 | 启动时自动载入系统自定义短语（`%AppData%\Microsoft\InputMethod\Chs\ChsWubiEUDPv*.lex`，mschxudp 格式）；可逐条新增/更新，点「保存」直接写回系统并立即生效（脚本启动时自动开启 EUDP、重启输入法）；编码冲突时短语优先于码表 |
 | 修复输入法 | 校验系统码表结构：索引写错则重建索引（保留全部词条），文件损坏则从 `.bak` 恢复；兼容旧版本写坏的码表 |
 | 反查 | 输入汉字 → 显示编码（支持 86/98 等系统码表） |
@@ -42,6 +42,7 @@ WubiLexRS.exe --info <码表>             输出码表统计
 WubiLexRS.exe --extract <码表> <txt>    二进制码表导出为文本
 WubiLexRS.exe --convert <txt> <码表>    文本码表转换为二进制
 WubiLexRS.exe --install <码表>          安装到系统（需管理员权限，自动备份 .bak）
+WubiLexRS.exe --refresh-ime             向所有已打开的窗口重新下发中文输入法（旧窗口切不到五笔时用）
 WubiLexRS.exe --phrase-info <短语库>    输出短语库统计
 ```
 
