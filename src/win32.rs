@@ -812,7 +812,9 @@ pub fn write_file_privileged(path: &str, data: &[u8]) -> std::io::Result<()> {
         let handle = CreateFileW(
             wide.as_ptr(),
             GENERIC_WRITE,
-            0,
+            // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE：
+            // 输入法服务常常同时打开码表文件，共享模式必须是 0x7 才不会互相冲突
+            0x0000_0007,
             ptr::null_mut(),
             CREATE_ALWAYS,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,

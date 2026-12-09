@@ -953,11 +953,18 @@ fn do_command(id: i32) {
                     }
                 } else {
                     match settings::install_lex_bytes(&bytes) {
-                        Ok(paths) => {
-                            message(&format!(
-                                "已写入系统码表：\n{}\n\n请按 Win+空格 切换到微软五笔；如未生效，注销后重新登录。\n原文件已备份为 *.bak。",
+                        Ok((paths, skipped)) => {
+                            let mut text = format!(
+                                "已写入系统码表：\n{}\n\n输入法服务已重启，请按 Win+空格 切换到微软五笔；如未生效，注销后重新登录。\n原文件已备份为 *.bak。",
                                 paths.join("\n")
-                            ));
+                            );
+                            if !skipped.is_empty() {
+                                text.push_str(&format!(
+                                    "\n\n以下文件正被输入法占用，已跳过（不影响 Win10/11 使用）：\n{}",
+                                    skipped.join("\n")
+                                ));
+                            }
+                            message(&text);
                             refresh_files();
                         }
                         Err(e) => message_err(&e),
@@ -1384,9 +1391,16 @@ fn cli(args: &[String]) -> Option<i32> {
                 }
             };
             match settings::install_lex_bytes(&data) {
-                Ok(paths) => {
+                Ok((paths, skipped)) => {
+                    let mut msg = format!("已写入系统码表：\n{}", paths.join("\n"));
+                    if !skipped.is_empty() {
+                        msg.push_str(&format!(
+                            "\n\n以下文件正被输入法占用，已跳过：\n{}",
+                            skipped.join("\n")
+                        ));
+                    }
                     let title = wide("WubiLexRS 安装成功");
-                    let text = wide(&format!("已写入系统码表：\n{}", paths.join("\n")));
+                    let text = wide(&msg);
                     unsafe {
                         MessageBoxW(0, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
                     }

@@ -118,8 +118,65 @@ pub fn find_system_lex() -> Option<String> {
     None
 }
 
+fn run_quiet(program: &str, args: &[&str]) {
+    let _ = std::process::Command::new(program)
+        .args(args)
+        .creation_flags(0x08000000)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// 结束占用码表文件的输入法进程，让系统立即释放 `.lex` 句柄。
+/// 注意：`TabletInputService` 不接受 STOP 控制（会报 1052），所以这里的做法
+/// 与原版 WubiLex 一样是「杀 ctfmon/ChsIME 后立刻写」——IME 会自动重新拉起，
+/// 时间窗口只有一两百毫秒，因此必须紧接着写、并在失败时反复重试。
+fn release_lex_locks() {
+    for name in ["ChsIME.exe", "ctfmon.exe", "TextInputHost.exe"] {
+        run_quiet("taskkill", &["/f", "/im", name]);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(120));
+}
+
+/// 写入单个系统码表文件：遇到「文件被占用」(os error 32/33) 时
+/// 重新结束输入法进程并重试（IME 抢回句柄的速度很快）。
+fn write_lex_file_with_retry(target: &str, data: &[u8]) -> std::io::Result<()> {
+    let mut last: Option<std::io::Error> = None;
+    for _ in 0..10u32 {
+        match crate::win32::write_file_privileged(target, data) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let code = e.raw_os_error().unwrap_or(0);
+                // 32 = 共享冲突；33 = 文件被锁定
+                if code != 32 && code != 33 {
+                    return Err(e);
+                }
+                last = Some(e);
+                release_lex_locks();
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "写入失败：文件一直被占用")
+    }))
+}
+
+/// 写完码表后重新拉起输入法进程（失败也无妨，系统会在切换输入法时自动启动）。
+fn restart_ime_processes() {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let ctfmon = format!("{}\\System32\\ctfmon.exe", sysroot);
+    if !Path::new(&ctfmon).exists() {
+        return;
+    }
+    let _ = std::process::Command::new(&ctfmon)
+        .creation_flags(0x08000000)
+        .spawn();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
 /// 把内存里的码表写成系统码表；需要管理员权限。会先备份原文件。
-pub fn install_lex_bytes(data: &[u8]) -> Result<Vec<String>, String> {
+/// 返回 (已写入的文件, 被占用而跳过的文件)；`ChsWubi.lex` 必须成功。
+pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), String> {
     if !is_elevated() {
         return Err("安装系统码表需要管理员权限，请以管理员身份重新运行本程序".to_string());
     }
@@ -128,19 +185,36 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<Vec<String>, String> {
     if check.entries.is_empty() {
         return Err("码表内容为空，已取消安装".to_string());
     }
+    let targets = target_lex_paths(); // [ChsWubiNew.lex, ChsWubi.lex]
+    // 先结束输入法进程释放 .lex 句柄，写完再拉起；无论成败都要恢复。
+    release_lex_locks();
     let mut written = Vec::new();
-    for target in target_lex_paths() {
-        if Path::new(&target).exists() {
+    let mut skipped = Vec::new();
+    let mut fatal: Option<String> = None;
+    for (idx, target) in targets.iter().enumerate() {
+        if Path::new(target).exists() {
             let bak = format!("{}.bak", target);
-            if let Ok(old) = fs::read(&target) {
+            if let Ok(old) = fs::read(target) {
                 let _ = crate::win32::write_file_privileged(&bak, &old);
             }
         }
-        crate::win32::write_file_privileged(&target, data)
-            .map_err(|e| format!("写入 {} 失败：{}", target, e))?;
-        written.push(target);
+        match write_lex_file_with_retry(target, data) {
+            Ok(()) => written.push(target.clone()),
+            Err(e) => {
+                // Win10/11 实际使用的是 ChsWubi.lex；ChsWubiNew.lex 仅供旧版本，失败可跳过
+                if idx == targets.len() - 1 {
+                    fatal = Some(format!("写入 {} 失败：{}", target, e));
+                    break;
+                }
+                skipped.push(format!("{}（{}）", target, e));
+            }
+        }
     }
-    Ok(written)
+    restart_ime_processes();
+    if let Some(e) = fatal {
+        return Err(e);
+    }
+    Ok((written, skipped))
 }
 
 /// 安装短语库到系统（%AppData%\Microsoft\InputMethod\Chs\ChsWubiEUDPv1.lex）
