@@ -140,7 +140,8 @@ impl Lex {
         let mut records: Vec<u8> = Vec::with_capacity(1 << 20);
         let mut starts: Vec<usize> = Vec::with_capacity(entries.len());
         for e in &entries {
-            starts.push(HEADER_SIZE + records.len());
+            // 索引表存的是相对记录表起点(0xA8)的偏移，不是文件绝对偏移
+            starts.push(records.len());
             let word16: Vec<u16> = e.word.encode_utf16().collect();
             let word_bytes = word16.len() * 2;
             let length = (16 + word_bytes) as u16;
@@ -175,8 +176,9 @@ impl Lex {
         write_u32(&mut out, 0x7856_3412);
         out.resize(INDEX_OFFSET, 0);
 
-        // 26 个首字母索引；无词条的字母指向后继字母起点，保证单调
-        let mut index = vec![file_size as u32; 26];
+        // 26 个首字母索引（相对记录表起点 0xA8 的偏移，必须单调递增）；
+        // 无词条的字母指向后继字母起点，尾部缺失字母指向记录表末尾
+        let mut index = vec![records.len() as u32; 26];
         for i in (0..26).rev() {
             let letter = (b'a' + i as u8) as char;
             let mut found = None;
