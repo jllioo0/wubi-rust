@@ -26,7 +26,6 @@ const WINDOW_TITLE: &str = "WubiLexRS 五笔助手（Rust 重写版）";
 const ID_TAB: i32 = 1000;
 const ID_STATUS: i32 = 1001;
 
-const ID_NEW: i32 = 101;
 const ID_OPEN: i32 = 102;
 const ID_LOAD_SYSTEM: i32 = 103;
 const ID_IMPORT_TEXT: i32 = 104;
@@ -55,12 +54,15 @@ const ID_LBL_CODE: i32 = 140;
 const ID_LBL_WORD: i32 = 141;
 const ID_LBL_WEIGHT: i32 = 142;
 
-const ID_PHRASE_LOAD_SYS: i32 = 201;
-const ID_PHRASE_LOAD_TXT: i32 = 202;
-const ID_PHRASE_SAVE_TXT: i32 = 203;
-const ID_PHRASE_INSTALL: i32 = 204;
+const ID_FILE_PATH: i32 = 570;
+
+// 短语页：默认自动载入系统短语库，只需「保存」（保存即写入系统并立即生效）
+const ID_PHRASE_SAVE: i32 = 203;
 const ID_PHRASE_SAMPLE: i32 = 205;
 const ID_PHRASE_EDIT: i32 = 220;
+const ID_PHRASE_ADD_CODE: i32 = 230;
+const ID_PHRASE_ADD_TEXT: i32 = 231;
+const ID_PHRASE_ADD: i32 = 232;
 
 const ID_QUERY_EDIT: i32 = 320;
 const ID_QUERY_BTN: i32 = 321;
@@ -353,7 +355,6 @@ unsafe fn init_ui(hwnd: HWND) {
 
     // ---- 词库页
     let row1 = [
-        (ID_NEW, "新建", 70),
         (ID_OPEN, "打开码表", 90),
         (ID_LOAD_SYSTEM, "加载系统码表", 110),
         (ID_IMPORT_TEXT, "导入文本", 90),
@@ -384,6 +385,9 @@ unsafe fn init_ui(hwnd: HWND) {
     // 左侧：已打开/系统码表列表（第一列文件名，第二列状态，双击载入）
     let files = listview(hwnd, 16, 114, 300, 480, ID_FILES, &[("码表文件", 190), ("状态", 90)]);
     add_page(files, 0);
+    // 左侧列表下方：显示选中码表的完整路径
+    let fp = label_id(hwnd, "（选中左侧码表查看完整路径）", 16, 560, 300, ID_FILE_PATH);
+    add_page(fp, 0);
     // 右侧顶部：搜索 / 删除
     let se = edit_box(hwnd, 0, 326, 114, 300, 26, ID_SEARCH_EDIT);
     add_page(se, 0);
@@ -418,12 +422,9 @@ unsafe fn init_ui(hwnd: HWND) {
         set_text(GetDlgItem(hwnd, ID_ADD_WEIGHT), "1");
     }
 
-    // ---- 短语页
+    // ---- 短语页：默认自动载入系统自定义短语，编辑后点「保存」立即生效
     let prow = [
-        (ID_PHRASE_LOAD_SYS, "加载系统短语", 120),
-        (ID_PHRASE_LOAD_TXT, "加载文本", 100),
-        (ID_PHRASE_SAVE_TXT, "保存文本", 100),
-        (ID_PHRASE_INSTALL, "安装到系统", 110),
+        (ID_PHRASE_SAVE, "保存", 90),
         (ID_PHRASE_SAMPLE, "插入示例", 90),
     ];
     x = 16;
@@ -432,6 +433,16 @@ unsafe fn init_ui(hwnd: HWND) {
         add_page(b, 1);
         x += w + 6;
     }
+    let pl1 = label(hwnd, "编码", 224, 51, 32);
+    add_page(pl1, 1);
+    let pc = edit_box(hwnd, 0, 262, 44, 90, 26, ID_PHRASE_ADD_CODE);
+    add_page(pc, 1);
+    let pl2 = label(hwnd, "短语", 358, 51, 32);
+    add_page(pl2, 1);
+    let pt = edit_box(hwnd, 0, 396, 44, 300, 26, ID_PHRASE_ADD_TEXT);
+    add_page(pt, 1);
+    let pb = button(hwnd, "新增/更新", 702, 44, 100, 26, ID_PHRASE_ADD);
+    add_page(pb, 1);
     let pe = edit_box(
         hwnd,
         ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL,
@@ -512,10 +523,44 @@ unsafe fn init_ui(hwnd: HWND) {
     refresh_entries();
 
     // 启动时自动载入系统码表
+    let mut startup = String::new();
     if let Some(p) = settings::find_system_lex() {
         load_lex_file(&p);
-        set_status(&format!("已载入系统码表：{}", p));
+        startup.push_str(&format!("已载入系统码表：{}", p));
     }
+    // 启动时自动载入系统自定义短语（不用再点「加载」）
+    let n = load_system_phrase_auto();
+    if n > 0 {
+        if !startup.is_empty() {
+            startup.push_str("；");
+        }
+        startup.push_str(&format!("已载入系统短语 {} 条", n));
+    }
+    update_file_path_label();
+    if !startup.is_empty() {
+        set_status(&startup);
+    }
+}
+
+/// 载入系统自定义短语库（%AppData%\Microsoft\InputMethod\Chs\ChsWubiEUDPv*.lex）。
+/// 返回载入的短语条数；没有找到时返回 0（此时编辑器为空，保存即新建短语库）。
+fn load_system_phrase_auto() -> usize {
+    for p in phrase::system_phrase_paths() {
+        if std::path::Path::new(&p).exists() {
+            match phrase::PhraseDb::load_binary(&p) {
+                Ok(db) => {
+                    let n = db.len();
+                    app().phrase = db;
+                    sync_phrase_text();
+                    return n;
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+    app().phrase = phrase::PhraseDb::new();
+    sync_phrase_text();
+    0
 }
 
 unsafe fn position_controls() {
@@ -530,7 +575,9 @@ unsafe fn layout(w: i32, h: i32) {
     let content_w = w - 32;
 
     // 词库页左侧：码表文件列表
-    MoveWindow(GetDlgItem(app().hwnd, ID_FILES), 16, 114, 300, h - 114 - 34, 1);
+    MoveWindow(GetDlgItem(app().hwnd, ID_FILES), 16, 114, 300, h - 114 - 60, 1);
+    // 选中码表后，列表下方显示该文件的完整路径
+    MoveWindow(GetDlgItem(app().hwnd, ID_FILE_PATH), 16, h - 56, 300, 18, 1);
 
     // 词库页右侧：搜索行 + 词条列表 + 底部编辑行
     let right_w = (content_w - 310).max(420);
@@ -641,6 +688,66 @@ fn refresh_files() {
             a.file_rows.push(path.clone());
         }
     }
+    update_file_path_label();
+}
+
+/// 左侧码表列表选中行变化时，在列表下方显示该文件的真实路径
+fn update_file_path_label() {
+    unsafe {
+        let lv = GetDlgItem(app().hwnd, ID_FILES);
+        let idx = SendMessageW(lv, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) as i32;
+        let text = if idx >= 0 {
+            match app().file_rows.get(idx as usize).cloned().flatten() {
+                Some(p) => p,
+                None => "（未保存的新空码表，点「保存为码表」后才有路径）".to_string(),
+            }
+        } else {
+            "（选中左侧码表查看完整路径）".to_string()
+        };
+        set_text(GetDlgItem(app().hwnd, ID_FILE_PATH), &text);
+    }
+}
+
+/// 把短语页「编码 / 短语」两个输入框的内容插入编辑器（同编码则替换），保持原有顺序
+fn phrase_insert_from_edits() -> Result<(), String> {
+    unsafe {
+        let code = get_text(GetDlgItem(app().hwnd, ID_PHRASE_ADD_CODE)).trim().to_string();
+        let text = get_text(GetDlgItem(app().hwnd, ID_PHRASE_ADD_TEXT)).trim().to_string();
+        if code.is_empty() {
+            return Err("请先填写编码".to_string());
+        }
+        if text.is_empty() {
+            return Err("请先填写短语内容".to_string());
+        }
+        if code.contains('=') || code.chars().any(|c| c.is_whitespace()) {
+            return Err("编码里不能有等号或空白字符".to_string());
+        }
+        let cur = get_text(GetDlgItem(app().hwnd, ID_PHRASE_EDIT));
+        let mut lines: Vec<(String, String)> = Vec::new();
+        for line in cur.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (c, t) = match line.split_once('=') {
+                Some((c, t)) => (c.trim().to_string(), t.trim().to_string()),
+                None => (line.to_string(), String::new()),
+            };
+            if c.is_empty() || c == code {
+                continue;
+            }
+            lines.push((c, t));
+        }
+        lines.push((code, text));
+        let mut out = String::new();
+        for (c, t) in &lines {
+            out.push_str(&format!("{}={}\r\n", c, t));
+        }
+        set_text(GetDlgItem(app().hwnd, ID_PHRASE_EDIT), &out);
+        set_text(GetDlgItem(app().hwnd, ID_PHRASE_ADD_CODE), "");
+        set_text(GetDlgItem(app().hwnd, ID_PHRASE_ADD_TEXT), "");
+    }
+    Ok(())
 }
 
 /// 读取右侧列表当前选中的行 → (编码, 词条)
@@ -869,15 +976,6 @@ fn phrase_from_editor() -> phrase::PhraseDb {
 
 fn do_command(id: i32) {
     match id {
-        ID_NEW => {
-            app().lex = lex::Lex::new();
-            app().lex_path = None;
-            app().filter.clear();
-            unsafe { set_text(GetDlgItem(app().hwnd, ID_SEARCH_EDIT), ""); }
-            refresh_entries();
-            refresh_files();
-            set_status("已新建空码表");
-        }
         ID_OPEN => {
             if let Some(p) = open_dialog(
                 "打开码表",
@@ -1087,69 +1185,50 @@ fn do_command(id: i32) {
             refresh_files();
             set_status(&format!("已删除 {} 条记录", n));
         }
-        ID_PHRASE_LOAD_SYS => {
-            let mut loaded = None;
-            for p in phrase::system_phrase_paths() {
-                if std::path::Path::new(&p).exists() {
-                    match phrase::PhraseDb::load_binary(&p) {
-                        Ok(db) => {
-                            loaded = Some(db);
-                            break;
-                        }
-                        Err(e) => {
-                            message_err(&e);
-                            return;
-                        }
-                    }
-                }
-            }
-            match loaded {
-                Some(db) => {
-                    let n = db.len();
-                    app().phrase = db;
-                    sync_phrase_text();
-                    set_status(&format!("已加载系统短语库，共 {} 条", n));
-                }
-                None => message_err(
-                    "没有找到系统短语库（%AppData%\\Microsoft\\InputMethod\\Chs\\ChsWubiEUDPv*.lex）。\n可先用「加载文本」编辑自己的短语，再点「安装到系统」。",
-                ),
-            }
-        }
-        ID_PHRASE_LOAD_TXT => {
-            if let Some(p) = open_dialog("加载短语文本", &[("短语文本", "*.txt"), ("所有文件", "*.*")]) {
-                match app().phrase.load_text(&p) {
-                    Ok(n) => {
-                        sync_phrase_text();
-                        set_status(&format!("已从文本加载 {} 条短语", n));
-                    }
-                    Err(e) => message_err(&e),
-                }
-            }
-        }
-        ID_PHRASE_SAVE_TXT => {
-            if let Some(p) = save_dialog("保存短语文本", &[("短语文本", "*.txt")], "txt") {
-                let db = phrase_from_editor();
-                match db.export_text(&p) {
-                    Ok(()) => set_status(&format!("已保存短语文本：{}", p)),
-                    Err(e) => message_err(&e),
-                }
-            }
-        }
-        ID_PHRASE_INSTALL => {
+        // 短语页：默认已自动载入系统短语；「保存」= 直接写入系统短语库并立即生效
+        ID_PHRASE_SAVE => {
             let db = phrase_from_editor();
             if db.is_empty() {
                 message_err("短语内容为空。每行一条，格式：编码=文本\n例如：zg=中国");
                 return;
             }
+            // 编码冲突时短语优先级最高：这里只统计并提示，不阻止保存
+            let mut conflict = 0usize;
+            for p in &db.items {
+                if app().lex.entries.iter().any(|e| e.code == p.code) {
+                    conflict += 1;
+                }
+            }
             match settings::install_phrase(&db) {
-                Ok(paths) => message(&format!(
-                    "已安装 {} 条短语到系统：\n{}\n\n已自动开启「启用微软五笔 EUDP」并重启输入法服务。",
-                    db.len(),
-                    paths.join("\n")
-                )),
+                Ok(paths) => {
+                    let n = db.len();
+                    app().phrase = db;
+                    let mut msg = format!(
+                        "已保存 {} 条短语到系统（立即生效）：\n{}",
+                        n,
+                        paths.join("\n")
+                    );
+                    if conflict > 0 {
+                        msg.push_str(&format!(
+                            "\n\n其中 {} 个编码与当前码表重复；按系统规则，短语优先于码表显示。",
+                            conflict
+                        ));
+                    }
+                    message(&msg);
+                }
                 Err(e) => message_err(&e),
             }
         }
+        ID_PHRASE_ADD => match phrase_insert_from_edits() {
+            Ok(()) => {
+                let n = phrase_from_editor().len();
+                set_status(&format!(
+                    "已加入短语，当前共 {} 条；点「保存」写入系统并立即生效",
+                    n
+                ));
+            }
+            Err(e) => message_err(&e),
+        },
         ID_PHRASE_SAMPLE => unsafe {
             let sample = "zg=中国\r\ngj=国家\r\nrm=人民\r\nwubi=五笔\r\n";
             set_text(GetDlgItem(app().hwnd, ID_PHRASE_EDIT), sample);
@@ -1215,6 +1294,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 if hdr.hwndFrom == tab && hdr.code as i32 == TCN_SELCHANGE {
                     let page = SendMessageW(tab, TCM_GETCURSEL, 0, 0) as u32;
                     show_page(page);
+                } else if hdr.code as i32 == -101 /* LVN_ITEMCHANGED */
+                    && hdr.hwndFrom == GetDlgItem(hwnd, ID_FILES)
+                {
+                    // 左侧码表列表选中行变化 → 更新下方完整路径
+                    update_file_path_label();
                 } else if hdr.code as i32 == -3 /* NM_DBLCLK */ && hdr.hwndFrom == GetDlgItem(hwnd, ID_FILES) {
                     // 双击左侧码表列表：载入对应文件
                     let lv = GetDlgItem(hwnd, ID_FILES);

@@ -278,6 +278,9 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
 
 /// 安装短语库到系统（%AppData%\Microsoft\InputMethod\Chs\ChsWubiEUDPv1.lex）
 pub fn install_phrase(db: &PhraseDb) -> Result<Vec<String>, String> {
+    if crate::win32::is_low_integrity() {
+        return Err(LOW_INTEGRITY_MSG.to_string());
+    }
     let dir = crate::phrase::system_phrase_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败：{}", e))?;
     let mut written = Vec::new();
