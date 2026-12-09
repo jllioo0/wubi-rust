@@ -855,6 +855,32 @@ pub fn set_wubi_tip(enable: bool) -> Result<(), String> {
     }
 }
 
+/// 读取当前线程（= 用户当前）的键盘布局 / 输入法 HKL。
+pub fn current_input_layout() -> isize {
+    unsafe { GetKeyboardLayout(0) }
+}
+
+/// 让前台窗口切回指定输入法（HKL）。
+/// 安装码表时会临时停用「微软五笔」profile，Windows 会自动切到别的输入法（多为微软拼音），
+/// 安装完成后用这个把用户原来的输入法恢复回来，避免「怎么打字都像拼音」。
+pub fn restore_input_layout(hkl: isize) {
+    if hkl == 0 {
+        return;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg != 0 {
+            PostMessageW(fg, 0x0050 /* WM_INPUTLANGCHANGEREQUEST */, 0, hkl as LPARAM);
+        }
+    }
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetKeyboardLayout(id_thread: u32) -> isize;
+    fn GetForegroundWindow() -> HWND;
+}
+
 /// 本进程是否已提权（管理员）
 pub fn run_as_admin_if_needed() -> bool {
     is_elevated()

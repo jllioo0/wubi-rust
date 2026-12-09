@@ -208,6 +208,9 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
         return Err("码表内容为空，已取消安装".to_string());
     }
     let targets = target_lex_paths(); // [ChsWubiNew.lex, ChsWubi.lex]
+    // 记住用户当前使用的输入法：停用五笔 profile 后 Windows 会切到别的输入法（通常是微软拼音），
+    // 安装结束后要恢复，否则用户会以为「怎么打字出来是拼音」。
+    let prev_layout = crate::win32::current_input_layout();
     // 1) 先停用「微软五笔」输入法 profile：IME 会释放 .lex 句柄，且随后重新启用时
     //    会重新加载码表，让安装立即生效（这一步和原版 WubiLex 的 reset() 等价）。
     let tip_off = match crate::win32::set_wubi_tip(false) {
@@ -249,6 +252,9 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
         }
     }
     restart_ime_processes();
+    // 4) 把用户原来的输入法切回来（Win+空格 的效果），否则会一直停留在微软拼音上
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    crate::win32::restore_input_layout(prev_layout);
     if let Some(e) = fatal {
         return Err(e);
     }
