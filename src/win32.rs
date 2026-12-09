@@ -7,6 +7,7 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::process::CommandExt;
 use std::ptr;
 
 pub type HWND = isize;
@@ -753,6 +754,107 @@ pub fn map_chinese(text: &str, to_traditional: bool) -> Option<String> {
     }
 }
 
+// ===== TSF 输入法 profile 的启用/停用 =====
+//
+// 输入法进程（ChsIME.exe，受保护进程，无法用 taskkill 结束）会一直打开
+// `ChsWubiNew.lex`，只有把「微软五笔」这个输入法 profile 停用后它才会释放句柄；
+// 同时停用/启用也能让输入法重新加载码表，使安装立即生效。
+// 这里直接调 COM：CLSID_TF_InputProcessorProfiles + ITfInputProcessorProfileMgr。
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GUID {
+    pub data1: u32,
+    pub data2: u16,
+    pub data3: u16,
+    pub data4: [u8; 8],
+}
+
+const CLSID_TF_INPUTPROCESSORPROFILES: GUID = GUID {
+    data1: 0x33c5_3a50,
+    data2: 0xf456,
+    data3: 0x4884,
+    data4: [0xb0, 0x49, 0x85, 0xfd, 0x64, 0x3e, 0xcf, 0xed],
+};
+const IID_ITF_INPUTPROCESSORPROFILEMGR: GUID = GUID {
+    data1: 0x71c6_e74c,
+    data2: 0x0f28,
+    data3: 0x11d8,
+    data4: [0xa8, 0x2a, 0x00, 0x06, 0x5b, 0x84, 0x43, 0x5c],
+};
+const CLSID_WUBI_PROFILE: GUID = GUID {
+    data1: 0x6a49_8709,
+    data2: 0xe00b,
+    data3: 0x4c45,
+    data4: [0xa0, 0x18, 0x8f, 0x9e, 0x40, 0x81, 0xae, 0x40],
+};
+const GUID_WUBI_PROFILE: GUID = GUID {
+    data1: 0x82590c13,
+    data2: 0xf4dd,
+    data3: 0x44f4,
+    data4: [0xba, 0x1d, 0x86, 0x67, 0x24, 0x6f, 0xdf, 0x8e],
+};
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(pv_reserved: *mut std::ffi::c_void, co_init: u32) -> i32;
+    fn CoCreateInstance(
+        rclsid: *const GUID,
+        p_unk_outer: *mut std::ffi::c_void,
+        dw_cls_context: u32,
+        riid: *const GUID,
+        ppv: *mut *mut std::ffi::c_void,
+    ) -> i32;
+}
+
+/// 启用或停用「微软五笔」输入法 profile（Windows 中文 0804）。
+pub fn set_wubi_tip(enable: bool) -> Result<(), String> {
+    unsafe {
+        let _ = CoInitializeEx(ptr::null_mut(), 0x2 /* COINIT_APARTMENTTHREADED */);
+        let mut obj: *mut std::ffi::c_void = ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_TF_INPUTPROCESSORPROFILES,
+            ptr::null_mut(),
+            1, // CLSCTX_INPROC_SERVER
+            &IID_ITF_INPUTPROCESSORPROFILEMGR,
+            &mut obj,
+        );
+        if hr < 0 || obj.is_null() {
+            return Err(format!("创建 TSF 词库对象失败（hr=0x{:08X}）", hr));
+        }
+        // ITfInputProcessorProfileMgr 的 vtable：
+        // 0 QueryInterface / 1 AddRef / 2 Release / 3 ActivateProfile / 4 DeactivateProfile
+        let vtbl = *(obj as *const *const usize);
+        type ProfileFn = unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            u32,
+            u16,
+            *const GUID,
+            *const GUID,
+            isize,
+            u32,
+        ) -> i32;
+        let idx = if enable { 3usize } else { 4usize };
+        let call: ProfileFn = std::mem::transmute(*vtbl.add(idx));
+        let hr = call(
+            obj,
+            1, // TF_PROFILETYPE_INPUTPROCESSOR
+            0x0804,
+            &CLSID_WUBI_PROFILE,
+            &GUID_WUBI_PROFILE,
+            0,
+            0,
+        );
+        type ReleaseFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
+        let release: ReleaseFn = std::mem::transmute(*vtbl.add(2));
+        release(obj);
+        if hr < 0 {
+            return Err(format!("切换微软五笔状态失败（hr=0x{:08X}）", hr));
+        }
+        Ok(())
+    }
+}
+
 /// 本进程是否已提权（管理员）
 pub fn run_as_admin_if_needed() -> bool {
     is_elevated()
@@ -791,17 +893,28 @@ pub fn enable_privilege(name: &str) -> bool {
     }
 }
 
-/// 写入受保护目录中的文件：优先用普通写入，权限不足时启用 SeRestore/SeBackup
-/// 特权后直接 CreateFileW 覆盖（不改动系统 ACL，最干净）。
-pub fn write_file_privileged(path: &str, data: &[u8]) -> std::io::Result<()> {
-    match std::fs::write(path, data) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => return Err(e),
-        Err(_) => {}
+fn run_tool(program: &str, args: &[&std::ffi::OsStr]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .creation_flags(0x08000000)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// 把诊断信息追加到 %TEMP%\WubiLexRS_install.log，方便用户反馈安装失败原因。
+pub fn install_log(msg: &str) {
+    let path = std::env::temp_dir().join("WubiLexRS_install.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{}", msg);
     }
-    for p in ["SeRestorePrivilege", "SeBackupPrivilege", "SeTakeOwnershipPrivilege"] {
-        let _ = enable_privilege(p);
-    }
+}
+
+/// 直接 CreateFileW 覆盖写（共享模式全开，配合备份/还原特权绕过 ACL）。
+fn write_via_create_file(path: &str, data: &[u8]) -> std::io::Result<()> {
     unsafe {
         let wide = to_wide(path);
         const GENERIC_WRITE: DWORD = 0x4000_0000;
@@ -851,4 +964,79 @@ pub fn write_file_privileged(path: &str, data: &[u8]) -> std::io::Result<()> {
         CloseHandle(handle);
     }
     Ok(())
+}
+
+/// 兜底：接管文件所有权、给 Administrators 完全控制，写完再把所有者还原为
+/// TrustedInstaller（与原版 WubiLex 的 aclGrant 思路一致，仅在特权写入仍被拒绝时使用）。
+fn acl_takeover_and_write(path: &str, data: &[u8]) -> std::io::Result<()> {
+    let p = std::ffi::OsStr::new(path);
+    let takeown = run_tool("takeown", &[std::ffi::OsStr::new("/f"), p, std::ffi::OsStr::new("/a")]);
+    let grant = run_tool(
+        "icacls",
+        &[
+            p,
+            std::ffi::OsStr::new("/grant"),
+            std::ffi::OsStr::new("*S-1-5-32-544:(F)"),
+        ],
+    );
+    install_log(&format!(
+        "acl fallback: takeown={} grant={} path={}",
+        takeown, grant, path
+    ));
+    let result = write_via_create_file(path, data).or_else(|_| std::fs::write(path, data));
+    // 所有权还原给 TrustedInstaller，ACL 里保留 Administrators 的 ACE（与 WubiLex 行为一致）
+    let restored = run_tool(
+        "icacls",
+        &[
+            p,
+            std::ffi::OsStr::new("/setowner"),
+            std::ffi::OsStr::new("NT SERVICE\\TrustedInstaller"),
+        ],
+    );
+    install_log(&format!("acl fallback owner restore={}", restored));
+    result
+}
+
+/// 写入受保护目录中的文件：普通写入 → 启用 SeRestore/SeBackup 特权直写 →
+/// 仍被拒绝（ACCESS_DENIED）时走 takeown/icacls 兜底。全程不改业务内容，只写文件。
+pub fn write_file_privileged(path: &str, data: &[u8]) -> std::io::Result<()> {
+    match std::fs::write(path, data) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => return Err(e),
+        Err(_) => {}
+    }
+    let mut enabled = Vec::new();
+    for p in ["SeRestorePrivilege", "SeBackupPrivilege", "SeTakeOwnershipPrivilege"] {
+        enabled.push(format!("{}={}", p, enable_privilege(p)));
+    }
+    install_log(&format!(
+        "privileged write start: elevated={} {} path={}",
+        is_elevated(),
+        enabled.join(","),
+        path
+    ));
+    match write_via_create_file(path, data) {
+        Ok(()) => {
+            install_log(&format!("privileged write ok (createfile): {}", path));
+            return Ok(());
+        }
+        Err(e) => {
+            install_log(&format!(
+                "privileged write failed: code={:?} msg={} path={}",
+                e.raw_os_error(),
+                e,
+                path
+            ));
+            // 只有 ACCESS_DENIED 才值得走接管所有权的重流程
+            if e.raw_os_error() != Some(5) {
+                return Err(e);
+            }
+        }
+    }
+    let r = acl_takeover_and_write(path, data);
+    match &r {
+        Ok(()) => install_log(&format!("privileged write ok (acl fallback): {}", path)),
+        Err(e) => install_log(&format!("privileged write failed (acl fallback): {} {}", e, path)),
+    }
+    r
 }

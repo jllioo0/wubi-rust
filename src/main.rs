@@ -15,6 +15,7 @@ mod settings;
 mod win32;
 
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::ptr;
 use win32::*;
 
@@ -936,6 +937,12 @@ fn do_command(id: i32) {
         }
         ID_INSTALL_SYSTEM => match app().lex.to_bytes() {
             Ok(bytes) => {
+                if app().lex.len() == 0 {
+                    message_err(
+                        "当前码表是空的，安装后会让系统五笔无字可打。\n\n请先「打开码表」或「导入文本」，再安装到系统。",
+                    );
+                    return;
+                }
                 if !win32::is_elevated() {
                     // 未提权：把码表写到临时文件，再以管理员权限重新启动本程序完成安装
                     let tmp = std::env::temp_dir().join("WubiLexRS_install.lex");
@@ -955,7 +962,7 @@ fn do_command(id: i32) {
                     match settings::install_lex_bytes(&bytes) {
                         Ok((paths, skipped)) => {
                             let mut text = format!(
-                                "已写入系统码表：\n{}\n\n输入法服务已重启，请按 Win+空格 切换到微软五笔；如未生效，注销后重新登录。\n原文件已备份为 *.bak。",
+                                "已写入系统码表：\n{}\n\n已自动重新加载微软五笔，切换输入法即可生效；若候选仍不对，注销后重新登录一次。\n原文件已备份为 *.bak。",
                                 paths.join("\n")
                             );
                             if !skipped.is_empty() {
@@ -1433,7 +1440,70 @@ fn cli(args: &[String]) -> Option<i32> {
                 }
             }
         }
+        "--kill-ime" => {
+            for line in settings::kill_ime_debug() {
+                println!("{}", line);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let after = std::process::Command::new("tasklist")
+                .args(["/fi", "imagename eq ChsIME.exe"])
+                .creation_flags(0x08000000)
+                .output();
+            if let Ok(o) = after {
+                println!("after:\n{}", String::from_utf8_lossy(&o.stdout).trim());
+            }
+            Some(0)
+        }
+        "--tip-off" => match win32::set_wubi_tip(false) {
+            Ok(()) => {
+                println!("已停用微软五笔 profile");
+                Some(0)
+            }
+            Err(e) => {
+                eprintln!("错误：{}", e);
+                Some(2)
+            }
+        },
+        "--tip-on" => match win32::set_wubi_tip(true) {
+            Ok(()) => {
+                println!("已启用微软五笔 profile");
+                Some(0)
+            }
+            Err(e) => {
+                eprintln!("错误：{}", e);
+                Some(2)
+            }
+        },
         _ => None,
+    }
+}
+
+/// 把单个参数拼回命令行：含空格时加引号，避免含中文路径/空格的路径被拆开。
+fn quote_arg(s: &str) -> String {
+    if s.contains(' ') || s.contains('\t') || s.contains('"') {
+        format!("\"{}\"", s.replace('"', "\\\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// 和原版 WubiLex 的 `//RUNAS//` 一致：没有管理员权限时自动请求提权重启自己。
+/// 这样「安装到系统码表」就不会因为读写 C:\Windows\InputMethod 而报「拒绝访问」。
+fn ensure_elevated(args: &[String]) {
+    if win32::is_elevated() || args.iter().any(|a| a == "--elevated") {
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let mut params = String::from("--elevated");
+    for a in args.iter().skip(1) {
+        params.push(' ');
+        params.push_str(&quote_arg(a));
+    }
+    if win32::shell_execute_runas(&exe.to_string_lossy(), &params).is_ok() {
+        std::process::exit(0);
     }
 }
 
@@ -1447,6 +1517,7 @@ fn main() {
     if let Some(code) = cli(&args) {
         std::process::exit(code);
     }
+    ensure_elevated(&args);
     let code = run_gui();
     std::process::exit(code);
 }

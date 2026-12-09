@@ -127,6 +127,27 @@ fn run_quiet(program: &str, args: &[&str]) {
         .status();
 }
 
+/// 调试用：逐个结束输入法进程并返回 taskkill 的真实输出。
+pub fn kill_ime_debug() -> Vec<String> {
+    let mut out = Vec::new();
+    for name in ["ChsIME.exe", "ctfmon.exe", "TextInputHost.exe"] {
+        let r = std::process::Command::new("taskkill")
+            .args(["/f", "/im", name])
+            .creation_flags(0x08000000)
+            .output();
+        out.push(match r {
+            Ok(o) => format!(
+                "{} exit={} out={}",
+                name,
+                o.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&o.stdout).trim().replace('\r', "").replace('\n', " | ")
+            ),
+            Err(e) => format!("{} 启动失败={}", name, e),
+        });
+    }
+    out
+}
+
 /// 结束占用码表文件的输入法进程，让系统立即释放 `.lex` 句柄。
 /// 注意：`TabletInputService` 不接受 STOP 控制（会报 1052），所以这里的做法
 /// 与原版 WubiLex 一样是「杀 ctfmon/ChsIME 后立刻写」——IME 会自动重新拉起，
@@ -135,14 +156,14 @@ fn release_lex_locks() {
     for name in ["ChsIME.exe", "ctfmon.exe", "TextInputHost.exe"] {
         run_quiet("taskkill", &["/f", "/im", name]);
     }
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    // 不 sleep：IME 被结束到重新拉起只有几十毫秒，必须紧接着抢写
 }
 
 /// 写入单个系统码表文件：遇到「文件被占用」(os error 32/33) 时
-/// 重新结束输入法进程并重试（IME 抢回句柄的速度很快）。
+/// 反复「结束输入法进程 → 立刻重写」，直到抢到句柄窗口。
 fn write_lex_file_with_retry(target: &str, data: &[u8]) -> std::io::Result<()> {
     let mut last: Option<std::io::Error> = None;
-    for _ in 0..10u32 {
+    for _ in 0..20u32 {
         match crate::win32::write_file_privileged(target, data) {
             Ok(()) => return Ok(()),
             Err(e) => {
@@ -153,6 +174,7 @@ fn write_lex_file_with_retry(target: &str, data: &[u8]) -> std::io::Result<()> {
                 }
                 last = Some(e);
                 release_lex_locks();
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
     }
@@ -186,7 +208,17 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
         return Err("码表内容为空，已取消安装".to_string());
     }
     let targets = target_lex_paths(); // [ChsWubiNew.lex, ChsWubi.lex]
-    // 先结束输入法进程释放 .lex 句柄，写完再拉起；无论成败都要恢复。
+    // 1) 先停用「微软五笔」输入法 profile：IME 会释放 .lex 句柄，且随后重新启用时
+    //    会重新加载码表，让安装立即生效（这一步和原版 WubiLex 的 reset() 等价）。
+    let tip_off = match crate::win32::set_wubi_tip(false) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::win32::install_log(&format!("停用五笔 profile 失败：{}", e));
+            false
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    // 2) 再结束 ctfmon/ChsIME（受保护进程结束不掉时无副作用），抢句柄窗口
     release_lex_locks();
     let mut written = Vec::new();
     let mut skipped = Vec::new();
@@ -208,6 +240,12 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
                 }
                 skipped.push(format!("{}（{}）", target, e));
             }
+        }
+    }
+    // 3) 恢复五笔 profile 与输入法进程
+    if tip_off {
+        if let Err(e) = crate::win32::set_wubi_tip(true) {
+            crate::win32::install_log(&format!("恢复五笔 profile 失败：{}", e));
         }
     }
     restart_ime_processes();
