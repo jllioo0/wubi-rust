@@ -962,7 +962,7 @@ fn do_command(id: i32) {
                     match settings::install_lex_bytes(&bytes) {
                         Ok((paths, skipped)) => {
                             let mut text = format!(
-                                "已写入系统码表：\n{}\n\n已自动重新加载微软五笔，切换输入法即可生效；若候选仍不对，注销后重新登录一次。\n原文件已备份为 *.bak。",
+                                "已写入系统码表：\n{}\n\n输入法已自动重载，新打开的窗口立即生效。\n注意：安装前就已打开的窗口（浏览器/记事本/IDE 等）会保留旧的输入法状态，\n在这些窗口里按一次 Win+空格 切到别的输入法再切回「微软五笔」即可，\n或者直接关掉重开该程序。\n原文件已备份为 *.bak。",
                                 paths.join("\n")
                             );
                             if !skipped.is_empty() {
