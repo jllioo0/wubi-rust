@@ -1,0 +1,852 @@
+//! 最小化的 Win32 FFI 声明与封装。
+//!
+//! 本项目刻意不依赖任何第三方 crate（离线可编译），直接用 extern "system"
+//! 声明用到的 Win32 API，链接 user32 / gdi32 / comctl32 / comdlg32 / advapi32 / kernel32。
+
+#![allow(non_snake_case, non_camel_case_types, dead_code)]
+
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::ptr;
+
+pub type HWND = isize;
+pub type HINSTANCE = isize;
+pub type HMENU = isize;
+pub type HICON = isize;
+pub type HCURSOR = isize;
+pub type HBRUSH = isize;
+pub type HFONT = isize;
+pub type HDC = isize;
+pub type HMODULE = isize;
+pub type HKEY = isize;
+pub type HANDLE = isize;
+pub type WPARAM = usize;
+pub type LPARAM = isize;
+pub type LRESULT = isize;
+pub type ATOM = u16;
+pub type UINT = u32;
+pub type DWORD = u32;
+pub type WORD = u16;
+pub type BOOL = i32;
+pub type LPWSTR = *mut u16;
+pub type LPCWSTR = *const u16;
+
+pub const TRUE: BOOL = 1;
+pub const FALSE: BOOL = 0;
+
+/// 本地唯一标识符（LUID），用于 AdjustTokenPrivileges。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Luid {
+    pub low_part: u32,
+    pub high_part: i32,
+}
+
+/// TOKEN_PRIVILEGES（单条权限）。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TokenPrivileges {
+    pub privilege_count: u32,
+    pub luid: Luid,
+    pub attributes: u32,
+}
+
+pub const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002;
+
+// 常用窗口消息/样式常量
+pub const WM_CREATE: UINT = 0x0001;
+pub const WM_DESTROY: UINT = 0x0002;
+pub const WM_COMMAND: UINT = 0x0111;
+pub const WM_NOTIFY: UINT = 0x004E;
+pub const WM_SIZE: UINT = 0x0005;
+pub const WM_CLOSE: UINT = 0x0010;
+pub const WM_SETFONT: UINT = 0x0030;
+pub const WM_GETFONT: UINT = 0x0031;
+pub const WM_INITDIALOG: UINT = 0x0110;
+pub const WM_DROPFILES: UINT = 0x0233;
+pub const WM_APP: UINT = 0x8000;
+
+pub const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000;
+pub const WS_CHILD: DWORD = 0x40000000;
+pub const WS_VISIBLE: DWORD = 0x10000000;
+pub const WS_BORDER: DWORD = 0x00800000;
+pub const WS_TABSTOP: DWORD = 0x00010000;
+pub const WS_EX_CLIENTEDGE: DWORD = 0x00000200;
+pub const BS_PUSHBUTTON: DWORD = 0x00000000;
+pub const BS_AUTOCHECKBOX: DWORD = 0x00000003;
+pub const ES_MULTILINE: DWORD = 0x0004;
+pub const ES_READONLY: DWORD = 0x0800;
+pub const ES_AUTOVSCROLL: DWORD = 0x0040;
+pub const ES_WANTRETURN: DWORD = 0x1000;
+pub const LVS_REPORT: DWORD = 0x0001;
+pub const LVS_SINGLESEL: DWORD = 0x0004;
+pub const LVS_SHOWSELALWAYS: DWORD = 0x0008;
+pub const TCS_TABS: DWORD = 0x0000;
+pub const SW_SHOW: i32 = 5;
+pub const SW_SHOWNORMAL: i32 = 1;
+pub const GWL_STYLE: i32 = -16;
+pub const GWL_EXSTYLE: i32 = -20;
+pub const GWLP_USERDATA: i32 = -21;
+pub const GW_CHILD: UINT = 5;
+pub const GW_HWNDNEXT: UINT = 2;
+pub const SW_HIDE: i32 = 0;
+pub const WS_VSCROLL: DWORD = 0x00200000;
+pub const WS_CLIPCHILDREN: DWORD = 0x02000000;
+pub const TCS_HOTTRACK: DWORD = 0x0040;
+pub const LBN_SELCHANGE: i32 = 1;
+pub const LB_ADDSTRING: UINT = 0x0180;
+pub const LB_RESETCONTENT: UINT = 0x0184;
+pub const LB_SETCURSEL: UINT = 0x0186;
+pub const LB_GETCURSEL: UINT = 0x0188;
+pub const LB_GETTEXTLEN: UINT = 0x018A;
+pub const LB_GETTEXT: UINT = 0x0189;
+pub const BM_GETCHECK: UINT = 0x00F0;
+pub const BM_SETCHECK: UINT = 0x00F1;
+pub const BST_CHECKED: usize = 1;
+pub const BST_UNCHECKED: usize = 0;
+pub const EM_SETSEL: UINT = 0x00B1;
+pub const EM_GETLINECOUNT: UINT = 0x00BA;
+pub const TCM_GETITEMCOUNT: UINT = TCM_FIRST + 4;
+pub const LVM_GETITEMCOUNT: UINT = LVM_FIRST + 4;
+pub const LVM_GETSELECTEDCOUNT: UINT = LVM_FIRST + 50;
+pub const LVM_DELETEALLITEMS2: UINT = LVM_FIRST + 9;
+pub const LVM_ENSUREVISIBLE: UINT = LVM_FIRST + 19;
+pub const IDC_ARROW: u16 = 32512;
+pub const COLOR_WINDOW: i32 = 5;
+pub const DEFAULT_GUI_FONT: i32 = 17;
+pub const MB_OK: UINT = 0x0;
+pub const MB_ICONERROR: UINT = 0x10;
+pub const MB_ICONWARNING: UINT = 0x30;
+pub const MB_ICONINFORMATION: UINT = 0x40;
+pub const MB_YESNO: UINT = 0x4;
+
+pub const SCC_SETCURSEL: UINT = 0x0400 + 0; // 未用
+pub const LVM_FIRST: UINT = 0x1000;
+pub const LVM_INSERTCOLUMNW: UINT = LVM_FIRST + 97;
+pub const LVM_INSERTITEMW: UINT = LVM_FIRST + 77;
+pub const LVM_SETITEMTEXTW: UINT = LVM_FIRST + 116;
+pub const LVM_DELETEALLITEMS: UINT = LVM_FIRST + 9;
+pub const LVM_GETNEXTITEM: UINT = LVM_FIRST + 12;
+pub const LVM_GETITEMTEXTW: UINT = LVM_FIRST + 115;
+pub const LVM_SETEXTENDEDLISTVIEWSTYLE: UINT = LVM_FIRST + 54;
+pub const LVS_EX_FULLROWSELECT: DWORD = 0x00000020;
+pub const LVS_EX_GRIDLINES: DWORD = 0x00000001;
+pub const LVNI_SELECTED: UINT = 0x0002;
+pub const LVCF_FMT: UINT = 0x0001;
+pub const LVCF_WIDTH: UINT = 0x0002;
+pub const LVCF_TEXT: UINT = 0x0004;
+pub const LVCF_SUBITEM: UINT = 0x0008;
+pub const LVIF_TEXT: UINT = 0x0001;
+pub const LVIF_PARAM: UINT = 0x0004;
+pub const LVIF_STATE: UINT = 0x0008;
+pub const LVIS_SELECTED: UINT = 0x0002;
+pub const LVIS_FOCUSED: UINT = 0x0001;
+pub const TCM_FIRST: UINT = 0x1300;
+pub const TCM_INSERTITEMW: UINT = TCM_FIRST + 62;
+pub const TCM_GETCURSEL: UINT = TCM_FIRST + 11;
+pub const TCM_SETCURSEL: UINT = TCM_FIRST + 12;
+pub const TCN_SELCHANGE: i32 = -551; // 通知码 (TCN_FIRST-1, TCN_FIRST = -550)
+pub const TCN_SELCHANGING: i32 = -552; // 通知码 (TCN_FIRST-2)
+pub const TCIF_TEXT: UINT = 0x0001;
+pub const OFN_OVERWRITEPROMPT: DWORD = 0x0002;
+pub const OFN_HIDEREADONLY: DWORD = 0x0004;
+pub const OFN_NOCHANGEDIR: DWORD = 0x0008;
+pub const OFN_PATHMUSTEXIST: DWORD = 0x0800;
+pub const OFN_FILEMUSTEXIST: DWORD = 0x1000;
+pub const OFN_EXPLORER: DWORD = 0x00080000;
+
+pub const HKEY_CURRENT_USER: HKEY = 0x80000001u32 as i32 as isize;
+pub const HKEY_LOCAL_MACHINE: HKEY = 0x80000002u32 as i32 as isize;
+pub const KEY_READ: DWORD = 0x20019;
+pub const KEY_WRITE: DWORD = 0x20006;
+pub const REG_SZ: DWORD = 1;
+pub const REG_DWORD: DWORD = 4;
+pub const ERROR_SUCCESS: i32 = 0;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct POINT {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct RECT {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+pub struct MSG {
+    pub hwnd: HWND,
+    pub message: UINT,
+    pub wParam: WPARAM,
+    pub lParam: LPARAM,
+    pub time: DWORD,
+    pub pt: POINT,
+}
+
+pub type WNDPROC = Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT>;
+
+#[repr(C)]
+pub struct WNDCLASSW {
+    pub style: UINT,
+    pub lpfnWndProc: WNDPROC,
+    pub cbClsExtra: i32,
+    pub cbWndExtra: i32,
+    pub hInstance: HINSTANCE,
+    pub hIcon: HICON,
+    pub hCursor: HCURSOR,
+    pub hbrBackground: HBRUSH,
+    pub lpszMenuName: LPCWSTR,
+    pub lpszClassName: LPCWSTR,
+}
+
+#[repr(C)]
+pub struct INITCOMMONCONTROLSEX {
+    pub dwSize: DWORD,
+    pub dwICC: DWORD,
+}
+
+pub const ICC_LISTVIEW_CLASSES: DWORD = 0x00000001;
+pub const ICC_TAB_CLASSES: DWORD = 0x00000008;
+
+#[repr(C)]
+pub struct LVCOLUMNW {
+    pub mask: UINT,
+    pub fmt: i32,
+    pub cx: i32,
+    pub pszText: LPWSTR,
+    pub cchTextMax: i32,
+    pub iSubItem: i32,
+    pub iImage: i32,
+    pub iOrder: i32,
+    pub cxMin: i32,
+    pub cxDefault: i32,
+    pub cxIdeal: i32,
+}
+
+#[repr(C)]
+pub struct LVITEMW {
+    pub mask: UINT,
+    pub iItem: i32,
+    pub iSubItem: i32,
+    pub state: UINT,
+    pub stateMask: UINT,
+    pub pszText: LPWSTR,
+    pub cchTextMax: i32,
+    pub iImage: i32,
+    pub lParam: LPARAM,
+    pub iIndent: i32,
+    pub iGroupId: i32,
+    pub cColumns: UINT,
+    pub puColumns: *mut UINT,
+    pub piColFmt: *mut i32,
+    pub iGroup: i32,
+}
+
+#[repr(C)]
+pub struct NMHDR {
+    pub hwndFrom: HWND,
+    pub idFrom: usize,
+    pub code: UINT,
+}
+
+#[repr(C)]
+pub struct TCITEMW {
+    pub mask: UINT,
+    pub dwState: DWORD,
+    pub dwStateMask: DWORD,
+    pub pszText: LPWSTR,
+    pub cchTextMax: i32,
+    pub iImage: i32,
+    pub lParam: LPARAM,
+}
+
+#[repr(C)]
+pub struct OPENFILENAMEW {
+    pub lStructSize: DWORD,
+    pub hwndOwner: HWND,
+    pub hInstance: HINSTANCE,
+    pub lpstrFilter: LPCWSTR,
+    pub lpstrCustomFilter: LPWSTR,
+    pub nMaxCustFilter: DWORD,
+    pub nFilterIndex: DWORD,
+    pub lpstrFile: LPWSTR,
+    pub nMaxFile: DWORD,
+    pub lpstrFileTitle: LPWSTR,
+    pub nMaxFileTitle: DWORD,
+    pub lpstrInitialDir: LPCWSTR,
+    pub lpstrTitle: LPCWSTR,
+    pub Flags: DWORD,
+    pub nFileOffset: WORD,
+    pub nFileExtension: WORD,
+    pub lpstrDefExt: LPCWSTR,
+    pub lCustData: LPARAM,
+    pub lpfnHook: isize,
+    pub lpTemplateName: LPCWSTR,
+    pub pvReserved: *mut std::ffi::c_void,
+    pub dwReserved: DWORD,
+    pub FlagsEx: DWORD,
+}
+
+#[repr(C)]
+pub struct FILETIME {
+    pub dwLowDateTime: DWORD,
+    pub dwHighDateTime: DWORD,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn RegisterClassW(lpWndClass: *const WNDCLASSW) -> ATOM;
+    pub fn CreateWindowExW(
+        dwExStyle: DWORD,
+        lpClassName: LPCWSTR,
+        lpWindowName: LPCWSTR,
+        dwStyle: DWORD,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        hWndParent: HWND,
+        hMenu: HMENU,
+        hInstance: HINSTANCE,
+        lpParam: *mut std::ffi::c_void,
+    ) -> HWND;
+    pub fn DefWindowProcW(hWnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
+    pub fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
+    pub fn UpdateWindow(hWnd: HWND) -> BOOL;
+    pub fn GetMessageW(lpMsg: *mut MSG, hWnd: HWND, wMsgFilterMin: UINT, wMsgFilterMax: UINT) -> BOOL;
+    pub fn TranslateMessage(lpMsg: *const MSG) -> BOOL;
+    pub fn DispatchMessageW(lpMsg: *const MSG) -> LRESULT;
+    pub fn PostQuitMessage(nExitCode: i32);
+    pub fn SendMessageW(hWnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
+    pub fn PostMessageW(hWnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) -> BOOL;
+    pub fn SetWindowTextW(hWnd: HWND, text: LPCWSTR) -> BOOL;
+    pub fn GetWindowTextW(hWnd: HWND, text: LPWSTR, max: i32) -> i32;
+    pub fn GetWindowTextLengthW(hWnd: HWND) -> i32;
+    pub fn GetDlgItem(hDlg: HWND, id: i32) -> HWND;
+    pub fn SetDlgItemTextW(hDlg: HWND, id: i32, text: LPCWSTR) -> BOOL;
+    pub fn GetDlgItemTextW(hDlg: HWND, id: i32, text: LPWSTR, max: i32) -> UINT;
+    pub fn SetDlgItemInt(hDlg: HWND, id: i32, value: UINT, signed: BOOL) -> BOOL;
+    pub fn GetDlgItemInt(hDlg: HWND, id: i32, translated: *mut BOOL, signed: BOOL) -> UINT;
+    pub fn MessageBoxW(hWnd: HWND, text: LPCWSTR, caption: LPCWSTR, ty: UINT) -> i32;
+    pub fn GetClientRect(hWnd: HWND, rect: *mut RECT) -> BOOL;
+    pub fn MoveWindow(hWnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
+    pub fn GetModuleHandleW(name: LPCWSTR) -> HMODULE;
+    pub fn LoadIconW(inst: HINSTANCE, name: LPCWSTR) -> HICON;
+    pub fn LoadCursorW(inst: HINSTANCE, name: LPCWSTR) -> HCURSOR;
+    pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
+    pub fn EnableWindow(hWnd: HWND, enable: BOOL) -> BOOL;
+    pub fn DestroyWindow(hWnd: HWND) -> BOOL;
+    pub fn GetSystemMetrics(index: i32) -> i32;
+    pub fn IsWindowVisible(hWnd: HWND) -> BOOL;
+    pub fn SetFocus(hWnd: HWND) -> HWND;
+    pub fn GetFocus() -> HWND;
+    pub fn InvalidateRect(hWnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
+    pub fn SetWindowLongPtrW(hWnd: HWND, index: i32, value: isize) -> isize;
+    pub fn GetWindowLongPtrW(hWnd: HWND, index: i32) -> isize;
+    pub fn GetDlgCtrlID(hWnd: HWND) -> i32;
+    pub fn GetWindow(hWnd: HWND, cmd: UINT) -> HWND;
+    pub fn SetParent(hWndChild: HWND, hWndNewParent: HWND) -> HWND;
+    pub fn GetKeyState(nVirtKey: i32) -> i16;
+    pub fn GetParent(hWnd: HWND) -> HWND;
+    pub fn SetWindowPos(hWnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: UINT) -> BOOL;
+    pub fn ClientToScreen(hWnd: HWND, pt: *mut POINT) -> BOOL;
+    pub fn ScreenToClient(hWnd: HWND, pt: *mut POINT) -> BOOL;
+    pub fn GetDC(hWnd: HWND) -> HDC;
+    pub fn ReleaseDC(hWnd: HWND, hdc: HDC) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: DWORD,
+        underline: DWORD,
+        strikeout: DWORD,
+        charset: DWORD,
+        out_precision: DWORD,
+        clip_precision: DWORD,
+        quality: DWORD,
+        pitch_and_family: DWORD,
+        face: LPCWSTR,
+    ) -> HFONT;
+    pub fn DeleteObject(obj: isize) -> BOOL;
+    pub fn GetStockObject(index: i32) -> isize;
+    pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+}
+
+#[link(name = "comctl32")]
+extern "system" {
+    pub fn InitCommonControlsEx(icc: *const INITCOMMONCONTROLSEX) -> BOOL;
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    pub fn GetOpenFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL;
+    pub fn GetSaveFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    pub fn ShellExecuteW(
+        hwnd: HWND,
+        op: LPCWSTR,
+        file: LPCWSTR,
+        params: LPCWSTR,
+        dir: LPCWSTR,
+        show: i32,
+    ) -> HINSTANCE;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegCreateKeyExW(
+        hkey: HKEY,
+        sub: LPCWSTR,
+        reserved: DWORD,
+        class: LPWSTR,
+        options: DWORD,
+        sam: DWORD,
+        security: *mut std::ffi::c_void,
+        result: *mut HKEY,
+        disposition: *mut DWORD,
+    ) -> i32;
+    pub fn RegSetValueExW(hkey: HKEY, name: LPCWSTR, reserved: DWORD, ty: DWORD, data: *const u8, len: DWORD) -> i32;
+    pub fn RegQueryValueExW(hkey: HKEY, name: LPCWSTR, reserved: *mut DWORD, ty: *mut DWORD, data: *mut u8, len: *mut DWORD) -> i32;
+    pub fn RegCloseKey(hkey: HKEY) -> i32;
+    pub fn RegDeleteValueW(hkey: HKEY, name: LPCWSTR) -> i32;
+    pub fn LookupPrivilegeValueW(system: LPCWSTR, name: LPCWSTR, luid: *mut Luid) -> BOOL;
+    pub fn AdjustTokenPrivileges(
+        token: HANDLE,
+        disable_all: BOOL,
+        new_state: *const TokenPrivileges,
+        len: DWORD,
+        prev: *mut TokenPrivileges,
+        ret_len: *mut DWORD,
+    ) -> BOOL;
+    pub fn OpenProcessToken(process: HANDLE, access: DWORD, token: *mut HANDLE) -> BOOL;
+    pub fn GetTokenInformation(token: HANDLE, class: i32, info: *mut std::ffi::c_void, len: DWORD, ret_len: *mut DWORD) -> BOOL;
+    pub fn CloseHandle(handle: HANDLE) -> BOOL;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetCurrentProcess() -> HANDLE;
+    pub fn MultiByteToWideChar(cp: UINT, flags: DWORD, s: *const u8, len: i32, out: LPWSTR, out_len: i32) -> i32;
+    pub fn WideCharToMultiByte(cp: UINT, flags: DWORD, s: LPCWSTR, len: i32, out: *mut u8, out_len: i32, def: LPCWSTR, used: *mut BOOL) -> i32;
+    pub fn GetTickCount() -> DWORD;
+    pub fn SetConsoleOutputCP(cp: UINT) -> BOOL;
+    pub fn LCMapStringW(locale: DWORD, flags: DWORD, src: LPCWSTR, src_len: i32, dst: LPWSTR, dst_len: i32) -> i32;
+    pub fn GetCurrentProcessId() -> DWORD;
+    pub fn CreateFileW(
+        name: LPCWSTR,
+        access: DWORD,
+        share: DWORD,
+        security: *mut std::ffi::c_void,
+        disposition: DWORD,
+        flags: DWORD,
+        template: HANDLE,
+    ) -> HANDLE;
+    pub fn WriteFile(handle: HANDLE, buf: *const u8, len: DWORD, written: *mut DWORD, overlapped: *mut std::ffi::c_void) -> BOOL;
+}
+
+pub const CP_UTF8: UINT = 65001;
+pub const CP_ACP: UINT = 0;
+
+/// 用 Windows API 把字节按「先 UTF-8、失败再用 ANSI(936)」解码成 String。
+pub fn decode_text(bytes: &[u8]) -> String {
+    // 去掉 UTF-8 BOM
+    let b = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { &bytes[3..] } else { bytes };
+    if let Ok(s) = std::str::from_utf8(b) {
+        return s.to_string();
+    }
+    unsafe {
+        let len = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), b.len() as i32, ptr::null_mut(), 0);
+        if len <= 0 {
+            return String::from_utf8_lossy(b).to_string();
+        }
+        let mut buf = vec![0u16; len as usize];
+        MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), b.len() as i32, buf.as_mut_ptr(), len);
+        String::from_utf16_lossy(&buf)
+    }
+}
+
+/// UTF-8 编码（写文件统一用 UTF-8，避免 GBK 依赖）。
+pub fn encode_text(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+pub fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn from_wide(ptr: *const u16, len: usize) -> String {
+    unsafe {
+        let slice = std::slice::from_raw_parts(ptr, len);
+        OsString::from_wide(slice).to_string_lossy().into_owned()
+    }
+}
+
+pub fn wide_len(ptr: *const u16) -> usize {
+    let mut n = 0usize;
+    unsafe {
+        while *ptr.add(n) != 0 {
+            n += 1;
+            if n > 1_000_000 {
+                break;
+            }
+        }
+    }
+    n
+}
+
+/// 读取控件文本
+pub fn get_text(hwnd: HWND) -> String {
+    unsafe {
+        let n = GetWindowTextLengthW(hwnd);
+        if n <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (n + 1) as usize];
+        let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), n + 1);
+        from_wide(buf.as_ptr(), got as usize)
+    }
+}
+
+pub fn set_text(hwnd: HWND, s: &str) {
+    let w = to_wide(s);
+    unsafe {
+        SetWindowTextW(hwnd, w.as_ptr());
+    }
+}
+
+pub fn msg(hwnd: HWND, text: &str, caption: &str, ty: UINT) {
+    let t = to_wide(text);
+    let c = to_wide(caption);
+    unsafe {
+        MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), ty);
+    }
+}
+
+pub fn write_u16(buf: &mut Vec<u8>, v: u16) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+pub fn write_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+pub fn write_i32(buf: &mut Vec<u8>, v: i32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+pub fn read_u16(buf: &[u8], off: usize) -> Option<u16> {
+    buf.get(off..off + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+pub fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
+    buf.get(off..off + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+pub fn read_i32(buf: &[u8], off: usize) -> Option<i32> {
+    read_u32(buf, off).map(|v| v as i32)
+}
+
+/// 通用文件选择框。filter 形如 vec![("码表文件", "*.lex;*.txt"), ("所有文件", "*.*")]
+pub fn open_file_dialog(owner: HWND, title: &str, filter: &[(&str, &str)]) -> Option<String> {
+    file_dialog(owner, title, filter, false)
+}
+pub fn save_file_dialog(owner: HWND, title: &str, filter: &[(&str, &str)], default_ext: &str) -> Option<String> {
+    file_dialog_ext(owner, title, filter, true, default_ext)
+}
+
+fn build_filter(filter: &[(&str, &str)]) -> Vec<u16> {
+    let mut out: Vec<u16> = Vec::new();
+    for (name, pat) in filter {
+        out.extend(name.encode_utf16());
+        out.push(0);
+        out.extend(pat.encode_utf16());
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
+
+fn file_dialog(owner: HWND, title: &str, filter: &[(&str, &str)], save: bool) -> Option<String> {
+    file_dialog_ext(owner, title, filter, save, "")
+}
+
+fn file_dialog_ext(owner: HWND, title: &str, filter: &[(&str, &str)], save: bool, default_ext: &str) -> Option<String> {
+    let mut file_buf = vec![0u16; 4096];
+    let filter_w = build_filter(filter);
+    let title_w = to_wide(title);
+    let ext_w = to_wide(default_ext);
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as DWORD;
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter_w.as_ptr();
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as DWORD;
+    ofn.lpstrTitle = title_w.as_ptr();
+    ofn.lpstrDefExt = ext_w.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if save {
+        ofn.Flags |= OFN_OVERWRITEPROMPT;
+    } else {
+        ofn.Flags |= OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    }
+    let ok = unsafe {
+        if save {
+            GetSaveFileNameW(&mut ofn)
+        } else {
+            GetOpenFileNameW(&mut ofn)
+        }
+    };
+    if ok == 0 {
+        return None;
+    }
+    let n = ofn.nFileOffset as usize;
+    let mut len = 0usize;
+    while len < file_buf.len() && file_buf[len] != 0 {
+        len += 1;
+    }
+    let _ = n;
+    Some(from_wide(file_buf.as_ptr(), len))
+}
+
+/// 是否以管理员权限运行
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token: HANDLE = 0;
+        if OpenProcessToken(GetCurrentProcess(), 0x0008 /*TOKEN_QUERY*/, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation: u32 = 0;
+        let mut ret_len: DWORD = 0;
+        // TokenElevation = 20
+        let ok = GetTokenInformation(token, 20, &mut elevation as *mut u32 as *mut _, 4, &mut ret_len);
+        CloseHandle(token);
+        ok != 0 && elevation != 0
+    }
+}
+
+/// 以管理员权限启动指定程序（UAC 提权）。成功只代表 UAC 对话框已弹出/已确认。
+pub fn shell_execute_runas(file: &str, params: &str) -> Result<(), String> {
+    unsafe {
+        let op = to_wide("runas");
+        let f = to_wide(file);
+        let p = to_wide(params);
+        let r = ShellExecuteW(0, op.as_ptr(), f.as_ptr(), p.as_ptr(), ptr::null(), 1 /*SW_SHOWNORMAL*/);
+        if r as isize <= 32 {
+            Err(format!("无法启动提权进程（ShellExecute 返回 {}），请右键以管理员身份运行本程序", r as isize))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub fn write_string_value(root: HKEY, sub: &str, name: &str, value: &str) -> bool {
+    unsafe {
+        let sub_w = to_wide(sub);
+        let mut hkey: HKEY = 0;
+        if RegCreateKeyExW(root, sub_w.as_ptr(), 0, ptr::null_mut(), 0, KEY_WRITE, ptr::null_mut(), &mut hkey, ptr::null_mut()) != ERROR_SUCCESS {
+            return false;
+        }
+        let name_w = to_wide(name);
+        let val: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+        let ok = RegSetValueExW(hkey, name_w.as_ptr(), 0, REG_SZ, val.as_ptr() as *const u8, (val.len() * 2) as DWORD) == ERROR_SUCCESS;
+        RegCloseKey(hkey);
+        ok
+    }
+}
+
+pub fn write_dword_value(root: HKEY, sub: &str, name: &str, value: u32) -> bool {
+    unsafe {
+        let sub_w = to_wide(sub);
+        let mut hkey: HKEY = 0;
+        if RegCreateKeyExW(root, sub_w.as_ptr(), 0, ptr::null_mut(), 0, KEY_WRITE, ptr::null_mut(), &mut hkey, ptr::null_mut()) != ERROR_SUCCESS {
+            return false;
+        }
+        let name_w = to_wide(name);
+        let bytes = value.to_le_bytes();
+        let ok = RegSetValueExW(hkey, name_w.as_ptr(), 0, REG_DWORD, bytes.as_ptr(), 4) == ERROR_SUCCESS;
+        RegCloseKey(hkey);
+        ok
+    }
+}
+
+pub fn read_dword_value(root: HKEY, sub: &str, name: &str) -> Option<u32> {
+    unsafe {
+        let sub_w = to_wide(sub);
+        let mut hkey: HKEY = 0;
+        if RegCreateKeyExW(root, sub_w.as_ptr(), 0, ptr::null_mut(), 0, KEY_READ, ptr::null_mut(), &mut hkey, ptr::null_mut()) != ERROR_SUCCESS {
+            return None;
+        }
+        let name_w = to_wide(name);
+        let mut data: u32 = 0;
+        let mut ty: DWORD = 0;
+        let mut len: DWORD = 4;
+        let ok = RegQueryValueExW(hkey, name_w.as_ptr(), ptr::null_mut(), &mut ty, &mut data as *mut u32 as *mut u8, &mut len) == ERROR_SUCCESS;
+        RegCloseKey(hkey);
+        if ok && ty == REG_DWORD {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn read_string_value(root: HKEY, sub: &str, name: &str) -> Option<String> {
+    unsafe {
+        let sub_w = to_wide(sub);
+        let mut hkey: HKEY = 0;
+        if RegCreateKeyExW(root, sub_w.as_ptr(), 0, ptr::null_mut(), 0, KEY_READ, ptr::null_mut(), &mut hkey, ptr::null_mut()) != ERROR_SUCCESS {
+            return None;
+        }
+        let name_w = to_wide(name);
+        let mut buf = vec![0u8; 2048];
+        let mut ty: DWORD = 0;
+        let mut len: DWORD = buf.len() as DWORD;
+        let ok = RegQueryValueExW(hkey, name_w.as_ptr(), ptr::null_mut(), &mut ty, buf.as_mut_ptr(), &mut len) == ERROR_SUCCESS;
+        RegCloseKey(hkey);
+        if ok {
+            let u16buf: Vec<u16> = buf[..len as usize]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&c| c != 0)
+                .collect();
+            Some(String::from_utf16_lossy(&u16buf))
+        } else {
+            None
+        }
+    }
+}
+
+pub const LCMAP_SIMPLIFIED_CHINESE: DWORD = 0x0200_0000;
+pub const LCMAP_TRADITIONAL_CHINESE: DWORD = 0x0400_0000;
+
+/// 简繁转换（系统 NLS 映射，无需外部词库）。
+pub fn map_chinese(text: &str, to_traditional: bool) -> Option<String> {
+    let flags = if to_traditional { LCMAP_TRADITIONAL_CHINESE } else { LCMAP_SIMPLIFIED_CHINESE };
+    let src: Vec<u16> = text.encode_utf16().collect();
+    if src.is_empty() {
+        return None;
+    }
+    let locale: DWORD = 0x0800; // LOCALE_SYSTEM_DEFAULT
+    unsafe {
+        let need = LCMapStringW(locale, flags, src.as_ptr(), src.len() as i32, ptr::null_mut(), 0);
+        if need <= 0 {
+            return None;
+        }
+        let mut dst = vec![0u16; need as usize + 1];
+        let n = LCMapStringW(locale, flags, src.as_ptr(), src.len() as i32, dst.as_mut_ptr(), need);
+        if n <= 0 {
+            return None;
+        }
+        dst.truncate(n as usize);
+        Some(String::from_utf16_lossy(&dst))
+    }
+}
+
+/// 本进程是否已提权（管理员）
+pub fn run_as_admin_if_needed() -> bool {
+    is_elevated()
+}
+// ===== 特权写入（系统码表位于 TrustedInstaller 保护的目录）=====
+
+/// 为当前进程启用某个特权（如 SeRestorePrivilege），成功返回 true。
+pub fn enable_privilege(name: &str) -> bool {
+    unsafe {
+        let mut token: HANDLE = 0;
+        // TOKEN_ADJUST_PRIVILEGES (0x20) | TOKEN_QUERY (0x08)
+        if OpenProcessToken(GetCurrentProcess(), 0x28, &mut token) == 0 {
+            return false;
+        }
+        let wide = to_wide(name);
+        let mut luid = Luid::default();
+        let mut ok = false;
+        if LookupPrivilegeValueW(ptr::null(), wide.as_ptr(), &mut luid) != 0 {
+            let tp = TokenPrivileges {
+                privilege_count: 1,
+                luid,
+                attributes: SE_PRIVILEGE_ENABLED,
+            };
+            let r = AdjustTokenPrivileges(
+                token,
+                0,
+                &tp,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            ok = r != 0;
+        }
+        CloseHandle(token);
+        ok
+    }
+}
+
+/// 写入受保护目录中的文件：优先用普通写入，权限不足时启用 SeRestore/SeBackup
+/// 特权后直接 CreateFileW 覆盖（不改动系统 ACL，最干净）。
+pub fn write_file_privileged(path: &str, data: &[u8]) -> std::io::Result<()> {
+    match std::fs::write(path, data) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => return Err(e),
+        Err(_) => {}
+    }
+    for p in ["SeRestorePrivilege", "SeBackupPrivilege", "SeTakeOwnershipPrivilege"] {
+        let _ = enable_privilege(p);
+    }
+    unsafe {
+        let wide = to_wide(path);
+        const GENERIC_WRITE: DWORD = 0x4000_0000;
+        const CREATE_ALWAYS: DWORD = 2;
+        const FILE_ATTRIBUTE_NORMAL: DWORD = 0x80;
+        // FILE_FLAG_BACKUP_SEMANTICS：配合备份/还原特权绕过 ACL 检查
+        const FILE_FLAG_BACKUP_SEMANTICS: DWORD = 0x0200_0000;
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            ptr::null_mut(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+            0,
+        );
+        if handle == -1isize as HANDLE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let rest = &data[offset..];
+            let mut written: DWORD = 0;
+            let ok = WriteFile(
+                handle,
+                rest.as_ptr(),
+                rest.len() as DWORD,
+                &mut written,
+                ptr::null_mut(),
+            );
+            if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                CloseHandle(handle);
+                return Err(err);
+            }
+            if written == 0 {
+                CloseHandle(handle);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "写入文件时没有任何字节被写入",
+                ));
+            }
+            offset += written as usize;
+        }
+        CloseHandle(handle);
+    }
+    Ok(())
+}
