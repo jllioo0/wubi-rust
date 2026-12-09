@@ -436,6 +436,8 @@ extern "system" {
     ) -> BOOL;
     pub fn OpenProcessToken(process: HANDLE, access: DWORD, token: *mut HANDLE) -> BOOL;
     pub fn GetTokenInformation(token: HANDLE, class: i32, info: *mut std::ffi::c_void, len: DWORD, ret_len: *mut DWORD) -> BOOL;
+    pub fn GetSidSubAuthorityCount(sid: *mut std::ffi::c_void) -> *mut u8;
+    pub fn GetSidSubAuthority(sid: *mut std::ffi::c_void, index: DWORD) -> *mut u32;
     pub fn CloseHandle(handle: HANDLE) -> BOOL;
 }
 
@@ -634,6 +636,56 @@ pub fn is_elevated() -> bool {
         CloseHandle(token);
         ok != 0 && elevation != 0
     }
+}
+
+/// 当前进程的完整性级别（令牌完整性 SID 的最后一个子权限）：
+/// 0x1000 = 低、0x2000 = 中、0x3000 = 高；失败返回 0。
+pub fn integrity_level() -> u32 {
+    unsafe {
+        let mut token: HANDLE = 0;
+        if OpenProcessToken(GetCurrentProcess(), 0x0008 /*TOKEN_QUERY*/, &mut token) == 0 {
+            return 0;
+        }
+        // TOKEN_MANDATORY_LABEL { PSID Sid; DWORD Attributes; }
+        let mut buf = [0u64; 8];
+        let mut ret_len: DWORD = 0;
+        // TokenIntegrityLevel = 25
+        let ok = GetTokenInformation(
+            token,
+            25,
+            buf.as_mut_ptr() as *mut _,
+            (buf.len() * 8) as DWORD,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return 0;
+        }
+        let sid = buf[0] as *mut std::ffi::c_void;
+        if sid.is_null() {
+            return 0;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() {
+            return 0;
+        }
+        let n = *count_ptr as u32;
+        if n == 0 {
+            return 0;
+        }
+        let p = GetSidSubAuthority(sid, n - 1);
+        if p.is_null() {
+            return 0;
+        }
+        *p
+    }
+}
+
+/// 是否运行在「低完整性级别」。放在同步盘/沙盒目录里的 exe 会被 Windows 降为低完整性，
+/// 即使显示已提权也写不进 C:\Windows，表现为莫名的「拒绝访问」。
+pub fn is_low_integrity() -> bool {
+    let level = integrity_level();
+    level != 0 && level < 0x2000
 }
 
 /// 以管理员权限启动指定程序（UAC 提权）。成功只代表 UAC 对话框已弹出/已确认。

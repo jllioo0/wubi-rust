@@ -11,6 +11,11 @@ pub const CANDIDATE_KEY: &str = "Software\\Microsoft\\InputMethod\\CandidateWind
 pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 pub const APP_NAME: &str = "WubiLexRS";
 
+/// 程序被 Windows 降为低完整性时的统一提示：放在同步盘/沙盒目录的 exe 会遇到。
+pub const LOW_INTEGRITY_MSG: &str = "程序目前运行在「低完整性级别」，Windows 不允许它修改系统码表。\n\n\
+常见原因：WubiLexRS.exe 放在同步盘（如 Synology Drive / OneDrive）或被沙盒接管的目录里。\n\
+解决办法：把 WubiLexRS.exe 复制到桌面或 C:\\WubiLexRS 这类普通目录，再双击运行。";
+
 pub fn get_dword(sub: &str, name: &str, default: u32) -> u32 {
     win32::read_dword_value(HKEY_CURRENT_USER, sub, name).unwrap_or(default)
 }
@@ -168,6 +173,10 @@ fn write_lex_file_with_retry(target: &str, data: &[u8]) -> std::io::Result<()> {
             Ok(()) => return Ok(()),
             Err(e) => {
                 let code = e.raw_os_error().unwrap_or(0);
+                crate::win32::install_log(&format!(
+                    "write_lex_file_with_retry: path={} code={:?} msg={}",
+                    target, code, e
+                ));
                 // 32 = 共享冲突；33 = 文件被锁定
                 if code != 32 && code != 33 {
                     return Err(e);
@@ -199,6 +208,9 @@ fn restart_ime_processes() {
 /// 把内存里的码表写成系统码表；需要管理员权限。会先备份原文件。
 /// 返回 (已写入的文件, 被占用而跳过的文件)；`ChsWubi.lex` 必须成功。
 pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), String> {
+    if crate::win32::is_low_integrity() {
+        return Err(LOW_INTEGRITY_MSG.to_string());
+    }
     if !is_elevated() {
         return Err("安装系统码表需要管理员权限，请以管理员身份重新运行本程序".to_string());
     }
@@ -207,6 +219,9 @@ pub fn install_lex_bytes(data: &[u8]) -> Result<(Vec<String>, Vec<String>), Stri
     if check.entries.is_empty() {
         return Err("码表内容为空，已取消安装".to_string());
     }
+    // 再校验索引表：索引写错时文件能加载但查不到词条，输入法会「只能打英文」
+    crate::lex::Lex::validate_bytes(data)
+        .map_err(|e| format!("码表索引校验失败，已取消安装：{}", e))?;
     let targets = target_lex_paths(); // [ChsWubiNew.lex, ChsWubi.lex]
     // 记住用户当前使用的输入法：停用五笔 profile 后 Windows 会切到别的输入法（通常是微软拼音），
     // 安装结束后要恢复，否则用户会以为「怎么打字出来是拼音」。
@@ -297,4 +312,123 @@ pub fn punctuation_label() -> &'static str {
 
 pub fn ctrl_alt_help() -> &'static str {
     "提示：Windows 输入法自带 Ctrl + . 切换中英文标点；本程序改动的是同一个全局开关。"
+}
+
+/// 「修复输入法」：检查系统码表是否损坏或索引写错，能修就修，然后重启输入法进程。
+///
+/// 覆盖两类实际踩过的问题：
+/// 1. 旧版本程序写出的码表索引是绝对偏移 → Windows 五笔查不到词条（表现为只能打英文）；
+/// 2. 码表被写坏/写了一半 → 直接无法加载，此时用同一个目录下最新的 `*.bak` 恢复。
+pub fn repair_system_lex() -> Result<Vec<String>, String> {
+    if crate::win32::is_low_integrity() {
+        return Err(LOW_INTEGRITY_MSG.to_string());
+    }
+    if !is_elevated() {
+        return Err("修复系统码表需要管理员权限，请以管理员身份重新运行本程序".to_string());
+    }
+    let mut log: Vec<String> = Vec::new();
+    for target in target_lex_paths() {
+        let name = Path::new(&target)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| target.clone());
+        let data = match fs::read(&target) {
+            Ok(d) => d,
+            Err(_) => {
+                log.push(format!("{}：文件不存在，尝试从备份恢复", name));
+                if restore_from_backup(&target, &mut log) {
+                    continue;
+                }
+                log.push(format!("{}：没有可用备份，跳过", name));
+                continue;
+            }
+        };
+        match crate::lex::Lex::validate_bytes(&data) {
+            Ok(()) => {
+                log.push(format!("{}：正常（{} 字节，结构与微软原版一致）", name, data.len()));
+            }
+            Err(problem) => {
+                // 先尝试「重新序列化」：能解析说明词条还在，重建索引即可保住用户自己的码表
+                match crate::lex::Lex::from_bytes(&data) {
+                    Ok(mut lex) if !lex.entries.is_empty() => {
+                        let n = lex.len();
+                        lex.preserve_order = true;
+                        match lex.to_bytes() {
+                            Ok(fixed) => {
+                                let _ = crate::win32::write_file_privileged(&format!("{}.bak", target), &data);
+                                match write_lex_file_with_retry(&target, &fixed) {
+                                    Ok(()) => log.push(format!(
+                                        "{}：索引错误（{}），已重建索引修复，保留 {} 条词条",
+                                        name, problem, n
+                                    )),
+                                    Err(e) => log.push(format!(
+                                        "{}：索引错误（{}），重建后写入失败（{}），可能是输入法正占用该文件，请关闭输入法后再试",
+                                        name, problem, e
+                                    )),
+                                }
+                            }
+                            Err(e) => {
+                                log.push(format!("{}：索引错误，且重建失败：{}", name, e));
+                            }
+                        }
+                    }
+                    _ => {
+                        log.push(format!("{}：文件已损坏（{}），尝试从备份恢复", name, problem));
+                        if !restore_from_backup(&target, &mut log) {
+                            log.push(format!("{}：没有可用备份，需要重新安装一次码表", name));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    restart_ime_processes();
+    crate::win32::install_log("修复输入法完成");
+    log.push(String::new());
+    log.push("已重启输入法进程。安装前就打开的程序，请按 Win+空格 切换一次输入法（或重开该程序）才会重新读取码表。".to_string());
+    Ok(log)
+}
+
+/// 从 `<目标文件>.bak` / `<目标文件>.bak-*` 里找最新一个能通过校验的副本写回去。
+fn restore_from_backup(target: &str, log: &mut Vec<String>) -> bool {
+    let path = Path::new(target);
+    let (dir, base) = match (path.parent(), path.file_name()) {
+        (Some(d), Some(b)) => (d.to_path_buf(), b.to_string_lossy().to_string()),
+        _ => return false,
+    };
+    let prefix = format!("{}.bak", base);
+    let mut candidates: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let fname = e.file_name().to_string_lossy().to_string();
+            if fname == prefix || fname.starts_with(&format!("{}-", prefix)) {
+                if let Ok(md) = e.metadata() {
+                    if let Ok(mt) = md.modified() {
+                        candidates.push((mt, e.path()));
+                    }
+                }
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0)); // 最新的在前
+    for (_, p) in candidates {
+        let data = match fs::read(&p) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        if crate::lex::Lex::validate_bytes(&data).is_ok()
+            && crate::lex::Lex::from_bytes(&data).map(|l| !l.entries.is_empty()).unwrap_or(false)
+        {
+            if write_lex_file_with_retry(target, &data).is_ok() {
+                log.push(format!(
+                    "{}：已用备份 {} 恢复（{} 字节）",
+                    path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    data.len()
+                ));
+                return true;
+            }
+        }
+    }
+    false
 }

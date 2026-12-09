@@ -209,6 +209,77 @@ impl Lex {
 
     // ---------------------------------------------------------------- 文本
 
+    /// 校验二进制码表的「26 字母索引表」是否符合 Windows 五笔的要求。
+    ///
+    /// 这是踩过的坑：索引表存的是**相对记录表起点（0xA8）的偏移**，
+    /// 而不是文件绝对偏移；写成绝对偏移后文件仍能解析，但 Windows 五笔
+    /// 二分查找会指到错位置，表现为「切到五笔也只能打英文」。
+    pub fn validate_bytes(data: &[u8]) -> Result<(), String> {
+        if data.len() < HEADER_SIZE {
+            return Err("文件长度不足 0xA8 字节".to_string());
+        }
+        if &data[0..8] != MAGIC {
+            return Err("文件头不是 imscwubi".to_string());
+        }
+        let file_size = read_u32(data, 0x14).ok_or("缺少文件长度字段")? as usize;
+        if file_size != data.len() {
+            return Err(format!(
+                "文件长度字段 {} 与实际长度 {} 不一致",
+                file_size,
+                data.len()
+            ));
+        }
+        let table_off = read_u32(data, 0x10).ok_or("缺少记录表偏移字段")? as usize;
+        if table_off < HEADER_SIZE || table_off > data.len() {
+            return Err(format!("记录表偏移非法：0x{:X}", table_off));
+        }
+        let records_len = data.len().saturating_sub(table_off) as u32;
+
+        let mut idx = [0u32; 26];
+        for (i, slot) in idx.iter_mut().enumerate() {
+            *slot = read_u32(data, INDEX_OFFSET + i * 4).ok_or("索引表不完整")?;
+        }
+        if idx[0] != 0 {
+            return Err(format!(
+                "索引表第 1 项应为 0（相对偏移），实际是 0x{:X}",
+                idx[0]
+            ));
+        }
+        for i in 0..26 {
+            if idx[i] > records_len {
+                return Err(format!("索引 0x{:X} 超出记录区", idx[i]));
+            }
+            if i > 0 && idx[i] < idx[i - 1] {
+                return Err("索引表不是递增的".to_string());
+            }
+        }
+        // 非空区间的起点必须是一条合法记录，且首字母对得上
+        for i in 0..26 {
+            let empty = if i < 25 { idx[i] == idx[i + 1] } else { idx[i] == records_len };
+            if empty {
+                continue;
+            }
+            let off = table_off + idx[i] as usize;
+            if off + 14 > data.len() {
+                return Err(format!("索引 0x{:X} 指向文件外", idx[i]));
+            }
+            let rec_len = read_u16(data, off).unwrap_or(0);
+            let code_len = read_u16(data, off + 4).unwrap_or(0);
+            if rec_len < 16 || code_len < 1 || code_len > 4 {
+                return Err(format!("索引 0x{:X} 处不是合法记录", idx[i]));
+            }
+            let first = read_u16(data, off + 6).unwrap_or(0) as u8;
+            if first != b'a' + i as u8 {
+                return Err(format!(
+                    "索引 {} 指向的编码首字母是「{}」，与索引不符",
+                    (b'a' + i as u8) as char,
+                    if first.is_ascii_graphic() { first as char } else { '?' }
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn import_text_file(&mut self, path: &str) -> Result<usize, String> {
         let bytes = fs::read(path).map_err(|e| format!("读取文本码表失败：{}（{}）", path, e))?;
         let text = decode_text_auto(&bytes);

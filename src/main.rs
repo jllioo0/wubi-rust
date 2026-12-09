@@ -77,6 +77,7 @@ const ID_RESTART_IME: i32 = 411;
 const ID_OPEN_IME_SETTINGS: i32 = 412;
 const ID_ABOUT: i32 = 413;
 const ID_PUNCT_TOGGLE: i32 = 414;
+const ID_REPAIR_IME: i32 = 415;
 
 struct App {
     hwnd: HWND,
@@ -488,6 +489,8 @@ unsafe fn init_ui(hwnd: HWND) {
     add_page(tg, 3);
     let os = button(hwnd, "打开系统输入法设置", 486, 256, 170, 30, ID_OPEN_IME_SETTINGS);
     add_page(os, 3);
+    let rh = button(hwnd, "修复输入法", 126, 296, 150, 30, ID_REPAIR_IME);
+    add_page(rh, 3);
     let ab = button(hwnd, "关于", 16, 296, 100, 30, ID_ABOUT);
     add_page(ab, 3);
     let hint = label(
@@ -1166,6 +1169,10 @@ fn do_command(id: i32) {
             sync_settings();
             set_status(settings::punctuation_label());
         }
+        ID_REPAIR_IME => match settings::repair_system_lex() {
+            Ok(lines) => message(&format!("修复输入法：\n\n{}", lines.join("\n"))),
+            Err(e) => message_err(&e),
+        },
         ID_ABOUT => message(
             "WubiLexRS —— 微软五笔码表/短语辅助工具（Rust 重写版）\n\n\
              · 完全离线，不包含任何联网功能\n\
@@ -1424,6 +1431,25 @@ fn cli(args: &[String]) -> Option<i32> {
                 }
             }
         }
+        "--validate" => {
+            let path = args.get(2)?;
+            match std::fs::read(path) {
+                Ok(d) => match crate::lex::Lex::validate_bytes(&d) {
+                    Ok(()) => {
+                        println!("校验通过（{} 字节）", d.len());
+                        Some(0)
+                    }
+                    Err(e) => {
+                        println!("校验失败：{}", e);
+                        Some(1)
+                    }
+                },
+                Err(e) => {
+                    eprintln!("读取失败：{}", e);
+                    Some(2)
+                }
+            }
+        }
         "--phrase-info" => {
             let path = args.get(2)?;
             match phrase::PhraseDb::load_binary(path) {
@@ -1467,6 +1493,18 @@ fn cli(args: &[String]) -> Option<i32> {
         "--tip-on" => match win32::set_wubi_tip(true) {
             Ok(()) => {
                 println!("已启用微软五笔 profile");
+                Some(0)
+            }
+            Err(e) => {
+                eprintln!("错误：{}", e);
+                Some(2)
+            }
+        },
+        "--repair" => match settings::repair_system_lex() {
+            Ok(lines) => {
+                for l in lines {
+                    println!("{}", l);
+                }
                 Some(0)
             }
             Err(e) => {
